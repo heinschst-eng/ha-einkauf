@@ -16,6 +16,8 @@ from aiohttp import WSMsgType, web
 
 from ha import HA
 import geo
+import products
+from categories import guess_category
 from recipes import fetch_recipe
 from store import DONE_KEEP, Store, is_staple
 
@@ -436,6 +438,7 @@ class App:
             "week": db.week(days),
             "dishes": db.dishes(),
             "tags": db.tags(),
+            "barcodes": db.barcodes(),
             "pending_tag": self.pending_tag if self.pending_tag and time.time() - self.pending_tag["ts"] < 900 else None,
             "tag_learn": max(0, int(self.tag_learn_until - time.time())),
         })
@@ -550,12 +553,53 @@ class App:
             res["tag_id"] = tag_id
         elif op == "delete_tag":
             db.delete_tag(b["tag_id"])
+        elif op == "scan":
+            res.update(await self.scan(str(b.get("code", "")).strip(), b.get("list_id"), b.get("store"), name))
+            if not res.get("added"):
+                return web.json_response(res)
+        elif op == "assign_barcode":
+            it = db.assign_barcode(b["code"], b["item"].strip(), b.get("product"), b.get("brand"), b.get("qty"))
+            if b.get("category"):
+                db.update_item(it["id"], {"category": b["category"]})
+            if b.get("add", True):
+                db.count_scan(b["code"])
+                eid, new = db.add_item(int(b.get("list_id") or db.shop_list_id()), it["name"], None, name, "scan",
+                                       store=b.get("store"))
+                res["added"] = new
+        elif op == "delete_barcode":
+            db.delete_barcode(b["code"])
         elif op == "dismiss_pending_tag":
             self.pending_tag = None
         else:
             raise web.HTTPBadRequest(text=f"unbekannte Aktion {op}")
         await self.changed()
         return web.json_response(res)
+
+    async def scan(self, code, list_id, store, user):
+        """Barcode/QR aus der App: bekannt -> direkt auf die Liste, sonst Produktdaten nachschlagen."""
+        db = self.db
+        list_id = int(list_id or db.shop_list_id())
+        m = re.search(r"/tag/(einkauf-[\w-]+)", code)     # eigene QR-Etiketten
+        if m:
+            t = db.tag(m.group(1))
+            if t:
+                eid, new = db.add_item(t["list_id"] or list_id, t["name"], None, user, "nfc", store=store)
+                return {"known": True, "name": t["name"], "added": new}
+        bc = db.barcode(code)
+        if bc:
+            db.count_scan(code)
+            eid, new = db.add_item(list_id, bc["name"], None, user, "scan", store=store)
+            return {"known": True, "name": bc["name"], "added": new, "already": not new}
+        if not products.valid_code(code):
+            return {"known": False, "invalid": True, "code": code}
+        info = None
+        try:
+            info = await products.lookup(code)
+        except Exception as e:  # noqa: BLE001
+            log.warning("Produktsuche fehlgeschlagen: %s", e)
+        cands = db.barcode_candidates([info["product"], info["name"], *info["cats"]]) if info else []
+        cat = guess_category(cands[0] if cands else info["name"]) if info else None
+        return {"known": False, "code": code, "info": info, "candidates": cands, "category": cat}
 
     async def ws_handler(self, request):
         ws = web.WebSocketResponse(heartbeat=25)

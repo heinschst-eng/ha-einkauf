@@ -43,6 +43,9 @@ CREATE TABLE IF NOT EXISTS dishes(
 CREATE TABLE IF NOT EXISTS meals(
   id INTEGER PRIMARY KEY, day TEXT NOT NULL, pos INTEGER DEFAULT 0, dish_id INTEGER, title TEXT, note TEXT, lines TEXT);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS barcodes(
+  code TEXT PRIMARY KEY, item_id INTEGER NOT NULL, product TEXT, brand TEXT, qty TEXT, created REAL,
+  scans INTEGER DEFAULT 0);
 CREATE INDEX IF NOT EXISTS ix_purch_item ON purchases(item_id, ts);
 CREATE INDEX IF NOT EXISTS ix_entries_list ON entries(list_id, done);
 """
@@ -266,7 +269,7 @@ class Store:
         self.x(f"UPDATE items SET {cols} WHERE id=?", (*sets.values(), item_id))
 
     def delete_item(self, item_id):
-        for t in ("entries", "purchases", "snoozes", "tags"):
+        for t in ("entries", "purchases", "snoozes", "tags", "barcodes"):
             self.x(f"DELETE FROM {t} WHERE item_id=?", (item_id,))
         self.x("DELETE FROM items WHERE id=?", (item_id,))
 
@@ -747,6 +750,49 @@ class Store:
 
     def delete_tag(self, tag_id):
         self.x("DELETE FROM tags WHERE tag_id=?", (tag_id,))
+
+    # ------------------------------------------------------------ barcodes
+    def barcode(self, code):
+        return self.one("SELECT b.*, i.name FROM barcodes b JOIN items i ON i.id=b.item_id WHERE b.code=?", (code,))
+
+    def barcodes(self):
+        return self.q("""SELECT b.code, b.product, b.brand, b.qty, b.scans, i.name item, i.id item_id
+                         FROM barcodes b JOIN items i ON i.id=b.item_id ORDER BY i.name COLLATE NOCASE, b.product""")
+
+    def assign_barcode(self, code, item_name, product=None, brand=None, qty=None):
+        it = self.get_or_create_item(item_name)
+        self.x("""INSERT INTO barcodes(code,item_id,product,brand,qty,created) VALUES(?,?,?,?,?,?)
+                  ON CONFLICT(code) DO UPDATE SET item_id=excluded.item_id,
+                    product=COALESCE(excluded.product, product), brand=COALESCE(excluded.brand, brand),
+                    qty=COALESCE(excluded.qty, qty)""",
+               (code, it["id"], product, brand, qty, time.time()))
+        return it
+
+    def count_scan(self, code):
+        self.x("UPDATE barcodes SET scans=scans+1 WHERE code=?", (code,))
+
+    def delete_barcode(self, code):
+        self.x("DELETE FROM barcodes WHERE code=?", (code,))
+
+    def barcode_candidates(self, texts, limit=5):
+        """Vorhandene Artikel, die im Produktnamen stecken ('Frische Vollmilch' -> 'Milch')."""
+        hay = " ".join(t for t in texts if t).lower()
+        if not hay:
+            return []
+        words = re.findall(r"[a-zäöüß]+", hay)
+        found = []
+        for it in self.q("SELECT name FROM items"):
+            n = it["name"].lower().strip()
+            if len(n) < 3:
+                continue
+            if " " in n:
+                hit = n in hay
+            else:
+                hit = any(w == n or (w.endswith(n) and len(n) >= 4) or (w.startswith(n) and len(n) >= 5) for w in words)
+            if hit:
+                found.append(it["name"])
+        found.sort(key=lambda x: -len(x))
+        return found[:limit]
 
     # ------------------------------------------------------------ views
     def entries(self, list_id):

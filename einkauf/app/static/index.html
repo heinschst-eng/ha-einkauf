@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1">
 <meta name="theme-color" content="#111418">
 <title>Einkauf</title>
-<link rel="stylesheet" href="static/style.css?v=0.5.1">
+<link rel="stylesheet" href="static/style.css?v=0.6.0">
 </head>
 <body>
 <header id="top">
@@ -22,6 +22,7 @@
     <div class="addbar" id="addbar-shop">
       <input id="add-input" type="text" inputmode="text" autocomplete="off" autocapitalize="sentences"
              enterkeyhint="done" placeholder="Was fehlt? z. B. 2 Milch, Brot">
+      <button id="scan-btn" class="btn-round scan" aria-label="Barcode scannen"><svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true"><path d="M2 5h2v14H2zm3 0h1v14H5zm2 0h3v14H7zm4 0h1v14h-1zm3 0h2v14h-2zm3 0h1v14h-1zm2 0h3v14h-3z"/></svg></button>
       <button id="add-btn" class="btn-round" aria-label="Hinzufügen">+</button>
     </div>
     <div id="autocomplete" class="autocomplete"></div>
@@ -52,6 +53,7 @@
       <div class="addbar">
         <input id="padd-input" type="text" autocomplete="off" autocapitalize="sentences" enterkeyhint="done"
                placeholder="Material hinzufügen …">
+        <button id="pscan-btn" class="btn-round scan" aria-label="Barcode scannen"><svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true"><path d="M2 5h2v14H2zm3 0h1v14H5zm2 0h3v14H7zm4 0h1v14h-1zm3 0h2v14h-2zm3 0h1v14h-1zm2 0h3v14h-3z"/></svg></button>
         <button id="padd-btn" class="btn-round">+</button>
       </div>
       <div id="project-list"></div>
@@ -79,6 +81,11 @@
       </div>
       <div id="tag-list"></div>
     </div>
+    <h2>Barcodes</h2>
+    <div class="card">
+      <p class="muted">Leere Packung scannen, Artikel steht auf der Liste. Unbekannte Codes einmal zuordnen – danach erkennt die App sie.</p>
+      <div id="barcode-list"></div>
+    </div>
     <h2>Artikel</h2>
     <input id="catalog-search" class="search" type="search" placeholder="Artikel suchen …">
     <div id="catalog"></div>
@@ -99,7 +106,7 @@
 <div id="toast" hidden></div>
 <div id="print-area"></div>
 
-<script src="static/qrcode.js?v=0.5.1"></script>
-<script src="static/app.js?v=0.5.1"></script>
+<script src="static/qrcode.js?v=0.6.0"></script>
+<script src="static/app.js?v=0.6.0"></script>
 </body>
 </html>

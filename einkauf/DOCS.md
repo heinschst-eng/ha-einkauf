@@ -22,3 +22,6 @@ event: einkauf_add
 event_data:
   item: Klopapier
 ```
+
+## Barcodes
+Auf der Liste neben dem Eingabefeld auf das Strichcode-Symbol tippen. In der Home-Assistant-App öffnet sich deren Scanner. Bekannte Codes kommen sofort auf die Liste, unbekannte werden einmal einem Artikel zugeordnet (Produktdaten aus Open Food Facts). Ohne App: Nummer eintippen.

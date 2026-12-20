@@ -1,3 +1,9 @@
+## 0.6.0
+- Barcode-Scanner (nutzt den Scanner der Home-Assistant-App): bekannte Codes landen sofort auf der Liste, mehrere nacheinander möglich
+- Unbekannte Codes: Produktdaten aus Open Food Facts, Zuordnung zu einem Artikel wird gemerkt
+- Barcode-Nummer eintippen oder per Handscanner ins Eingabefeld; eigene QR-Etiketten lassen sich auch in der App scannen
+- Mehr → Barcodes: Übersicht und Löschen
+
 ## 0.5.1
 - ⋯ am Zeilenende öffnet wieder „Bearbeiten“
 - Nur eine Zeile aufgeklappt; klappt bei jeder anderen Aktion wieder zu

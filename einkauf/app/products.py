@@ -1,0 +1,64 @@
+"""Produktdaten zu Barcodes aus den freien Open-*-Facts-Datenbanken (Lebensmittel, Drogerie, Haushalt, Tierfutter)."""
+import os
+import re
+
+import aiohttp
+
+UA = "HomeAssistant-Einkaufsliste/0.6 (private Home-Assistant-Installation)"
+SOURCES = [
+    "https://world.openfoodfacts.org",
+    "https://world.openbeautyfacts.org",
+    "https://world.openproductsfacts.org",
+    "https://world.openpetfoodfacts.org",
+]
+FIELDS = "product_name,product_name_de,generic_name_de,generic_name,brands,quantity,categories_tags,image_front_small_url"
+
+QTY_RX = re.compile(r"\b\d+([.,]\d+)?\s*(%|g|kg|ml|l|cl|stk|stück|x)\b\.?", re.I)
+
+
+def valid_code(code: str) -> bool:
+    return bool(re.fullmatch(r"\d{8}|\d{12,14}", code or ""))
+
+
+def _clean(name: str, brands: str) -> str:
+    n = name or ""
+    for b in (brands or "").split(","):
+        b = b.strip()
+        if len(b) > 1:
+            n = re.sub(re.escape(b), "", n, flags=re.I)
+    n = QTY_RX.sub("", n)
+    n = re.sub(r"\s{2,}", " ", n).strip(" -,–")
+    return n[:1].upper() + n[1:] if n else ""
+
+
+async def lookup(code: str):
+    """-> dict(name, product, brand, qty, image, cats) oder None"""
+    base = os.environ.get("PRODUCTS_URL")
+    urls = [base] if base else SOURCES
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8), headers={"User-Agent": UA}) as s:
+        for u in urls:
+            try:
+                async with s.get(f"{u}/api/v2/product/{code}.json", params={"fields": FIELDS, "lc": "de"}) as r:
+                    if r.status != 200:
+                        continue
+                    data = await r.json(content_type=None)
+            except Exception:  # noqa: BLE001 – naechste Quelle probieren
+                continue
+            p = data.get("product") or {}
+            if data.get("status") != 1 or not p:
+                continue
+            full = (p.get("product_name_de") or p.get("product_name") or "").strip()
+            generic = (p.get("generic_name_de") or "").strip()
+            brand = (p.get("brands") or "").split(",")[0].strip()
+            if not (full or generic):
+                continue
+            return {
+                "product": full or generic,
+                "name": _clean(generic or full, p.get("brands")) or full or generic,
+                "brand": brand,
+                "qty": (p.get("quantity") or "").strip(),
+                "image": p.get("image_front_small_url"),
+                "cats": [c.split(":", 1)[-1].replace("-", " ") for c in (p.get("categories_tags") or [])
+                         if c.startswith(("de:", "en:"))][-6:],
+            }
+    return None

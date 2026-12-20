@@ -310,3 +310,10 @@ a.small { color: var(--accent); display: inline-block; margin-top: 8px; text-dec
 .chip.move { box-shadow: none; border: 1.5px solid var(--accent); color: var(--accent); background: transparent; padding: 7px 14px; }
 .det-actions { display: flex; gap: 8px; margin-top: 10px; }
 .det-actions .btn-ghost { box-shadow: none; border: 1px solid var(--line); background: transparent; }
+
+/* Barcode */
+.btn-round.scan { background: var(--accent-soft); color: var(--accent); }
+.scan-head { display:flex; gap:12px; align-items:center; margin-bottom:6px; }
+.scan-head img { width:56px; height:56px; object-fit:contain; border-radius:10px; background:#fff; }
+.scan-head .muted { font-size:13px; }
+#barcode-list .tag-row small { word-break: break-all; }

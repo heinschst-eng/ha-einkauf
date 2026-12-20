@@ -283,6 +283,7 @@ async function addFromInput() {
   const text = addInput.value.trim();
   if (!text) return;
   addInput.value = "";
+  if (/^\d{8}$|^\d{12,14}$/.test(text)) { renderAutocomplete(); return handleCode(text, scanTarget()); }
   const r = await api({ op: "add", list_id: S.shop_list_id, text, store: storeTab && storeTab !== "Alle" ? storeTab : null });
   vibrate(8);
   if (r.existing.length && !r.added.length) toast("Steht schon auf der Liste");
@@ -1007,8 +1008,144 @@ function renderDishesMore() {
   $$("#dish-list-more [data-dishname]").forEach((el) => (el.onclick = () => openDishSheet(null, el.dataset.dishname)));
 }
 
+// ------------------------------------------------------------ Barcodes
+// In der HA-App wird deren eingebauter Scanner benutzt (gleiche Herkunft wie das Ingress-Fenster).
+function haExternal() {
+  try {
+    const ext = window.parent.document.querySelector("home-assistant")?.hass?.auth?.external;
+    return ext && ext.config && ext.config.hasBarCodeScanner ? ext : null;
+  } catch (e) { return null; }
+}
+let scanCtx = null;          // { listId, store, ext, last, lastT, orig }
+function scanTarget() {
+  if (view === "projects" && projectId) return { listId: projectId, store: null };
+  return { listId: S.shop_list_id, store: storeTab && storeTab !== "Alle" ? storeTab : null };
+}
+function startScan() {
+  const ext = haExternal();
+  const tgt = scanTarget();
+  if (!ext) return manualCode(tgt);
+  const pw = window.parent;
+  scanCtx = { ...tgt, ext, last: null, lastT: 0, orig: pw.externalBus };
+  pw.externalBus = (msg) => {
+    if (scanCtx && msg && msg.type === "command" && /^bar_code\//.test(msg.command)) {
+      try { ext.fireMessage({ id: msg.id, type: "result", success: true, result: null }); } catch (e) {}
+      onNativeScan(msg);
+      return;
+    }
+    return scanCtx && scanCtx.orig ? scanCtx.orig(msg) : undefined;
+  };
+  ext.fireMessage({ type: "bar_code/scan", payload: {
+    title: "Barcode scannen", description: "Packung vor die Kamera halten – du kannst mehrere nacheinander scannen.",
+    alternative_option_label: "Nummer eintippen" } });
+}
+function stopScan(close = true) {
+  if (!scanCtx) return;
+  const { ext, orig } = scanCtx;
+  try { window.parent.externalBus = orig; } catch (e) {}
+  if (close) try { ext.fireMessage({ type: "bar_code/close" }); } catch (e) {}
+  scanCtx = null;
+}
+async function onNativeScan(msg) {
+  const ctx = scanCtx;
+  if (msg.command === "bar_code/aborted") {
+    stopScan(false);
+    if (msg.payload && msg.payload.reason === "alternative_options") manualCode(ctx);
+    load();
+    return;
+  }
+  const code = String(msg.payload && msg.payload.rawValue || "").trim();
+  if (!code || (code === ctx.last && Date.now() - ctx.lastT < 4000)) return;
+  ctx.last = code; ctx.lastT = Date.now();
+  const r = await handleCode(code, ctx, true);
+  if (r === "notified") return;
+  stopScan(true);
+}
+async function handleCode(code, tgt, native = false) {
+  const r = await api({ op: "scan", code, list_id: tgt.listId, store: tgt.store });
+  vibrate(15);
+  if (r.known) {
+    const text = r.added ? `${r.name} hinzugefügt` : `${r.name} steht schon drauf`;
+    if (native && scanCtx) {
+      try { scanCtx.ext.fireMessage({ type: "bar_code/notify", payload: { message: text } }); return "notified"; } catch (e) {}
+    }
+    toast(text);
+    load();
+    return "done";
+  }
+  if (r.invalid) {
+    if (native && scanCtx) {
+      try { scanCtx.ext.fireMessage({ type: "bar_code/notify", payload: { message: "Unbekannter Code" } }); return "notified"; } catch (e) {}
+    }
+    toast("Kein Produkt-Barcode");
+    return "done";
+  }
+  if (native) stopScan(true);
+  openBarcodeSheet(r, tgt);
+  return "sheet";
+}
+async function manualCode(tgt) {
+  const v = await dialog({ title: "Barcode-Nummer", text: "Die Ziffern unter dem Strichcode eintippen.", input: "", ok: "Suchen" });
+  if (!v) return;
+  handleCode(v.replace(/\s+/g, ""), tgt);
+}
+function openBarcodeSheet(r, tgt) {
+  const info = r.info;
+  const cands = r.candidates || [];
+  const suggest = cands[0] || (info ? info.name : "");
+  openSheet(`<h3>Neuer Barcode</h3>
+    ${info ? `<div class="scan-head">${info.image ? `<img src="${esc(info.image)}" alt="" referrerpolicy="no-referrer">` : ""}
+      <div><b>${esc(info.product)}</b><div class="muted">${esc([info.brand, info.qty].filter(Boolean).join(" · "))}</div></div></div>`
+      : `<div class="info">Zu ${esc(r.code)} wurde online nichts gefunden. Sag einmal, was es ist – ab dann kennt die App den Code.</div>`}
+    <label>Auf die Liste als</label>
+    <input type="text" id="b-name" value="${esc(suggest)}" autocomplete="off" placeholder="z. B. Milch">
+    ${cands.length || info ? `<div class="chips" style="margin-top:8px">${[...new Set([...cands, info && info.name].filter(Boolean))].map((c) =>
+      `<button class="chip ${c === suggest ? "on" : ""}" data-n="${esc(c)}">${esc(c)}</button>`).join("")}</div>` : ""}
+    <label>Kategorie</label><select id="b-cat">${S.categories.map((c) => `<option value="${c.id}" ${c.id === r.category ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select>
+    <div class="info" style="margin-top:12px">Tipp: allgemein benennen („Milch“ statt Markenname), dann landen alle Sorten auf demselben Artikel.</div>
+    <div class="sheet-actions"><button class="btn-ghost" id="b-cancel">Abbrechen</button>
+      ${haExternal() ? `<button class="btn-ghost" id="b-more">Speichern &amp; weiter</button>` : ""}
+      <button class="btn" id="b-save">Speichern</button></div>`,
+  (sh) => {
+    const nameEl = $("#b-name", sh);
+    const known = (n) => S.catalog.find((c) => norm(c.name) === norm(n));
+    const syncCat = () => { const k = known(nameEl.value); if (k && k.category) $("#b-cat", sh).value = k.category; };
+    $$("[data-n]", sh).forEach((b) => (b.onclick = () => { nameEl.value = b.dataset.n; $$("[data-n]", sh).forEach((x) => x.classList.toggle("on", x === b)); syncCat(); }));
+    nameEl.addEventListener("input", syncCat);
+    syncCat();
+    $("#b-cancel", sh).onclick = closeSheet;
+    const save = async (more) => {
+      const item = nameEl.value.trim();
+      if (!item) return nameEl.focus();
+      const k = known(item);
+      const res = await api({ op: "assign_barcode", code: r.code, item, list_id: tgt.listId, store: tgt.store,
+        product: info && info.product, brand: info && info.brand, qty: info && info.qty, category: k ? null : $("#b-cat", sh).value });
+      closeSheet();
+      toast(res.added ? `${item} hinzugefügt` : `${item} steht schon drauf`);
+      await load();
+      if (more) startScan();
+    };
+    $("#b-save", sh).onclick = () => save(false);
+    if ($("#b-more", sh)) $("#b-more", sh).onclick = () => save(true);
+  });
+}
+$("#scan-btn").onclick = startScan;
+$("#pscan-btn").onclick = startScan;
+
+function renderBarcodes() {
+  const list = S.barcodes || [];
+  $("#barcode-list").innerHTML = list.length ? list.map((b) => `<div class="tag-row"><div class="txt"><b>${esc(b.item)}</b>
+      <small>${esc([b.product, b.brand].filter(Boolean).join(" · ") || "ohne Produktdaten")} · ${esc(b.code)}${b.scans ? ` · ${b.scans}× gescannt` : ""}</small></div>
+      <button class="btn-ghost danger" data-bcdel="${esc(b.code)}">✕</button></div>`).join("")
+    : `<p class="muted">Noch keine Barcodes. Auf der Liste neben dem Eingabefeld auf den Strichcode tippen.</p>`;
+  $$("[data-bcdel]").forEach((b) => (b.onclick = async () => {
+    if (await ask("Barcode löschen?", "Beim nächsten Scan fragt die App wieder, was es ist.")) { await api({ op: "delete_barcode", code: b.dataset.bcdel }); load(); }
+  }));
+}
+
 function renderMore() {
   renderStores();
+  renderBarcodes();
   renderDishesMore();
   const learn = S.tag_learn;
   $("#tag-learn").textContent = learn ? `Jetzt Tag scannen … (${learn} s)` : "NFC-Tag anlernen";
