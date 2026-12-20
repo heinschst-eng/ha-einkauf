@@ -1,3 +1,6 @@
+## 0.12.2
+- Roter Zähler am Reiter „Mehr“ und an „Doppelt angelegt?“, solange etwas zu erledigen ist
+
 ## 0.12.1
 - Mehr → „Doppelt angelegt?“: erkennt Artikel, die wohl dasselbe sind (z. B. Karotte/Möhre, M.-große Champignons/Champignons) und führt sie auf Nachfrage zusammen
 

@@ -149,6 +149,10 @@ function render() {
 }
 
 function renderStatus() {
+  const todo = (S.merge_suggestions || []).length;       // offene Aufgaben unter "Mehr"
+  const mb = $("#more-badge");
+  mb.hidden = !todo;
+  mb.textContent = todo > 9 ? "9+" : String(todo);
   const p = [];
   if (S.me.in_zone) p.push(`<span class="pill live">Einkaufsmodus</span>`);
   for (const o of S.others) if (o.in_zone) p.push(`<span class="pill live">${esc(o.name)} kauft ein</span>`);
@@ -1489,7 +1493,7 @@ function renderMerges() {
   const list = S.merge_suggestions || [];
   const box = $("#merge-box");
   if (!list.length) { box.innerHTML = ""; return; }
-  box.innerHTML = `<h2>Doppelt angelegt?</h2><div class="card">${list.map((m, i) => `<div class="merge-row">
+  box.innerHTML = `<h2>Doppelt angelegt? <span class="count-badge">${list.length}</span></h2><div class="card">${list.map((m, i) => `<div class="merge-row">
       <div class="txt"><b>${esc(m.a_name)}</b> und <b>${esc(m.b_name)}</b> sind wohl dasselbe.</div>
       <div class="chips"><button class="chip move" data-mg="${i}|a">Alles zu „${esc(m.a_name)}“</button>
       <button class="chip move" data-mg="${i}|b">Alles zu „${esc(m.b_name)}“</button>
