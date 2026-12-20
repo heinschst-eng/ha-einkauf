@@ -25,3 +25,8 @@ event_data:
 
 ## Barcodes
 Auf der Liste neben dem Eingabefeld auf das Strichcode-Symbol tippen. In der Home-Assistant-App öffnet sich deren Scanner. Bekannte Codes kommen sofort auf die Liste, unbekannte werden einmal einem Artikel zugeordnet (Produktdaten aus Open Food Facts). Ohne App: Nummer eintippen.
+
+## Schnellstart vom Startbildschirm (Android)
+In der Home-Assistant-App unter Einstellungen → Companion-App → Verknüpfungen eine angeheftete Verknüpfung mit Pfad anlegen:
+- `/<App-Pfad>/scan` – öffnet die Liste und sofort den Barcode-Scanner
+- `/<App-Pfad>/neu` – öffnet die Liste mit dem Eingabefeld

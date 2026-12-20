@@ -1534,4 +1534,25 @@ function applyHaTheme() {
 applyHaTheme();
 setInterval(applyHaTheme, 4000);
 
-load().then(connectWs);
+// Schnellstart vom Startbildschirm: HA-Pfad /<app>/scan oder /<app>/neu
+function deepLinkAction() {
+  let pl;
+  try { pl = window.parent.location; } catch (e) { return null; }
+  const m = pl.pathname.match(/^(\/[^/]+)\/(scan|neu|eintragen)\/?$/) || [];
+  const q = new URLSearchParams(pl.search).get("aktion");
+  const act = m[2] || q;
+  if (!act) return null;
+  try { window.parent.history.replaceState(window.parent.history.state, "", m[1] || pl.pathname); } catch (e) {}
+  return act === "scan" ? "scan" : "neu";
+}
+function runDeepLink() {
+  const act = deepLinkAction();
+  if (!act || !S) return;
+  if (view !== "list") $('#tabbar [data-view="list"]').click();
+  closeSheet();
+  window.scrollTo(0, 0);
+  if (act === "scan") startScan();
+  else { addInput.focus(); addInput.click(); }
+}
+load().then(() => { connectWs(); runDeepLink(); });
+setInterval(runDeepLink, 700);            // App lief schon im Hintergrund

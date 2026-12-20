@@ -1,3 +1,6 @@
+## 0.11.0
+- Schnellstart-Pfade für Verknüpfungen auf dem Startbildschirm: /<App>/scan öffnet direkt den Barcode-Scanner, /<App>/neu das Eingabefeld
+
 ## 0.10.7
 - Aufgeklappte Zeile: Tipp auf ein Gericht öffnet direkt dessen Zutaten zum Bearbeiten
 
