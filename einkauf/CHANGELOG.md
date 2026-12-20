@@ -1,3 +1,9 @@
+## 0.9.0
+- Vorschläge klappen direkt unter dem Eingabefeld auf, egal wie weit gescrollt ist
+- Artikel schon auf der Liste (oder ähnlicher): Vorschlag „ansehen“ springt hin und klappt ihn auf
+- Nach dem Hinzufügen klappt der Artikel direkt auf (Anzahl, Notiz)
+- „+“-Knopf entfällt; ohne Treffer erscheint „… hinzufügen?“
+
 ## 0.8.1
 - Aufgeklappt: Notiz in eigener Zeile unter der Menge
 

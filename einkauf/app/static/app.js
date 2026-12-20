@@ -376,11 +376,39 @@ async function addFromInput() {
   if (/^\d{8}$|^\d{12,14}$/.test(text)) { renderAutocomplete(); return handleCode(text, scanTarget()); }
   const r = await api({ op: "add", list_id: S.shop_list_id, text, store: storeTab && storeTab !== "Alle" ? storeTab : null });
   vibrate(8);
-  if (r.existing.length && !r.added.length) toast("Steht schon auf der Liste");
-  keepAssist();
   await load();
   renderAutocomplete();
-  if (r.created && r.created.length) askPacks(r.created);
+  const ids = [...r.added, ...r.existing];
+  const single = ids.length === 1 ? ids[0] : null;
+  if (r.created && r.created.length) {
+    askPacks(r.created, single ? () => focusEntry(single) : null);
+  } else if (single) {
+    if (!r.added.length) toast("Steht schon auf der Liste");
+    focusEntry(single);
+  } else {
+    keepAssist();
+  }
+}
+
+// Eintrag auf der Liste zeigen und aufklappen (Menge/Notiz)
+let noAssistUntil = 0;
+function focusEntry(id) {
+  const e = shopList().entries.find((x) => x.id === id);
+  if (!e) return;
+  noAssistUntil = Date.now() + 1500;
+  addInput.value = "";
+  addInput.blur();
+  assistOpen = false;
+  $("#autocomplete").innerHTML = "";
+  if (storeTab !== "Alle" && storeOf(e) !== storeTab) storeTab = storeOf(e);
+  openEntry = id;
+  render();
+  setTimeout(() => {
+    const w = $(`.entry-wrap[data-wrap="${id}"]`);
+    if (!w) return;
+    w.scrollIntoView({ behavior: "smooth", block: "center" });
+    w.classList.add("flash");
+  }, 60);
 }
 
 // ---------- feste Einheit / Packungsgroesse
@@ -406,7 +434,7 @@ function guessPack(q) {          // "500 g" -> Packung 500 g; "3" -> 3 Stueck
   const n = parseInt(q, 10);
   return { amount: 1, unit: "Stück", count: n > 0 ? n : 1 };
 }
-function askPacks(queue) {
+function askPacks(queue, done) {
   const c = queue[0];
   if (!c) return;
   const g = guessPack(c.qty);
@@ -420,7 +448,7 @@ function askPacks(queue) {
     const get = bindPackFields(sh, "n");
     const cnt = $("#n-count", sh);
     $$("[data-nstep]", sh).forEach((b) => (b.onclick = () => { cnt.value = Math.max(1, (parseInt(cnt.value, 10) || 1) + +b.dataset.nstep); }));
-    const next = () => { closeSheet(); if (queue.length > 1) setTimeout(() => askPacks(queue.slice(1)), 150); };
+    const next = () => { closeSheet(); if (queue.length > 1) setTimeout(() => askPacks(queue.slice(1), done), 150); else if (done) setTimeout(done, 120); };
     const save = async () => {
       const e = shopList().entries.find((x) => x.id === c.entry_id) || {};
       const p = get();
@@ -434,11 +462,10 @@ function askPacks(queue) {
     $$("input", sh).forEach((i) => i.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); save(); } }));
   });
 }
-$("#add-btn").onclick = () => { addFromInput(); addInput.focus(); };
 addInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); addFromInput(); } });
 addInput.addEventListener("input", () => { renderAutocomplete(); renderAssist(); });
 addInput.addEventListener("focus", () => { assistOpen = true; renderAssist(); renderAutocomplete(); });
-addInput.addEventListener("blur", () => { setTimeout(() => { if (document.activeElement !== addInput) { assistOpen = false; keepAssist(); } }, 250); });
+addInput.addEventListener("blur", () => { setTimeout(() => { if (document.activeElement !== addInput) { assistOpen = false; renderAutocomplete(); if (Date.now() > noAssistUntil) keepAssist(); else renderAssist(); } }, 250); });
 
 function keepAssist() {           // Vorschlaege nach dem Befuellen noch kurz zeigen
   assistOpen = true;
@@ -448,24 +475,49 @@ function keepAssist() {           // Vorschlaege nach dem Befuellen noch kurz ze
 }
 
 function norm(s) { return s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, ""); }
+function similar(a, b) {          // Bigramm-Aehnlichkeit 0..1
+  if (a === b) return 1;
+  if (a.length < 2 || b.length < 2) return 0;
+  const bg = (x) => { const m = new Map(); for (let i = 0; i < x.length - 1; i++) { const k = x.slice(i, i + 2); m.set(k, (m.get(k) || 0) + 1); } return m; };
+  const A = bg(a), B = bg(b);
+  let hit = 0;
+  for (const [k, n] of A) hit += Math.min(n, B.get(k) || 0);
+  return (2 * hit) / (a.length + b.length - 2);
+}
 function renderAutocomplete() {
   const box = $("#autocomplete");
   const raw = addInput.value.split(",").pop().trim();
-  if (!raw || !S) { box.innerHTML = ""; return; }
-  const q = norm(raw.replace(/^\d+[.,]?\d*\s*\S*\s+/, (m) => (/^\d/.test(m) ? "" : m)));
-  const openIds = openItemIds();
-  const hits = S.catalog.filter((c) => !openIds.has(c.id) && norm(c.name).includes(q))
+  if (!raw || !S || document.activeElement !== addInput) { box.innerHTML = ""; return; }
+  const qtyM = raw.match(/^(\d+[.,]?\d*\s*(x|g|kg|l|ml|stk)?)\s+/i);
+  const nameRaw = qtyM ? raw.slice(qtyM[0].length).trim() : raw;
+  const q = norm(nameRaw);
+  if (!q) { box.innerHTML = ""; return; }
+  const open = shopList().entries.filter((e) => !e.done);
+  const onIds = new Set(open.map((e) => e.item_id));
+  const onList = open.map((e) => {
+    const n = norm(e.name);
+    const score = n === q ? 3 : n.startsWith(q) ? 2.5 : n.includes(q) || (q.length >= 4 && q.includes(n)) ? 2 : similar(n, q);
+    return { e, score };
+  }).filter((x) => x.score >= 0.55).sort((a, b) => b.score - a.score).slice(0, 3);
+  const hits = S.catalog.filter((c) => !onIds.has(c.id) && norm(c.name).includes(q))
     .sort((a, b) => (norm(a.name).startsWith(q) ? 0 : 1) - (norm(b.name).startsWith(q) ? 0 : 1) || a.name.length - b.name.length)
     .slice(0, 5);
-  box.innerHTML = hits.map((h) => `<button data-name="${esc(h.name)}"><span>${esc(h.name)}</span><span class="muted">${esc(catName(h.category))}</span></button>`).join("");
+  const exact = hits.some((h) => norm(h.name) === q) || onList.some((x) => norm(x.e.name) === q);
+  let html = "";
+  if (onList.length) html += `<div class="ac-label">${onList.some((x) => x.score >= 2) ? "Schon auf der Liste" : "Ähnlich auf der Liste"}</div>`
+    + onList.map((x) => `<button class="onlist" data-jump="${x.e.id}"><span>${esc(x.e.name)}${x.e.qty ? ` <small class="muted">${esc(x.e.qty)}</small>` : ""}</span><span class="muted">ansehen ›</span></button>`).join("");
+  if (hits.length) html += (onList.length ? `<div class="ac-label">Hinzufügen</div>` : "")
+    + hits.map((h) => `<button data-name="${esc(h.name)}"><span>${esc(h.name)}${h.pack ? ` <small class="muted">${esc(h.pack)}</small>` : ""}</span><span class="muted">${esc(catName(h.category))}</span></button>`).join("");
+  if (!exact) html += `<button class="addnew" data-new="1"><span>„${esc(nameRaw)}“ hinzufügen?</span><span>＋</span></button>`;
+  box.innerHTML = html;
   $$("button", box).forEach((b) => (b.onmousedown = (e) => e.preventDefault()));
-  $$("button", box).forEach((b) => (b.onclick = async () => {
+  $$("[data-jump]", box).forEach((b) => (b.onclick = () => focusEntry(+b.dataset.jump)));
+  $$("[data-name], [data-new]", box).forEach((b) => (b.onclick = async () => {
     const parts = addInput.value.split(",");
-    const qtyM = parts.pop().trim().match(/^(\d+[.,]?\d*\s*(x|g|kg|l|ml|stk)?)\s+/i);
-    parts.push((qtyM ? qtyM[1] + " " : "") + b.dataset.name);
+    parts.pop();
+    parts.push((qtyM ? qtyM[1] + " " : "") + (b.dataset.name || nameRaw));
     addInput.value = parts.join(", ");
     await addFromInput();
-    addInput.focus();
   }));
 }
 

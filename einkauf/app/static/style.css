@@ -366,3 +366,16 @@ a.small { color: var(--accent); display: inline-block; margin-top: 8px; text-dec
 .inline-edit { flex-wrap: wrap; }
 .inline-edit input[data-inote] { flex: 1 1 100%; }
 .inline-edit input[data-iqty] { flex: 0 0 45%; }
+
+/* 0.9: Vorschlaege als Aufklappliste unter dem (klebenden) Eingabefeld */
+#addbar-shop { position: sticky; }
+#autocomplete { position: absolute; top: 100%; left: 0; right: 0; z-index: 30; margin: 0; padding: 0 0 10px;
+  background: var(--bg); max-height: 60vh; overflow-y: auto; }
+#autocomplete:empty { display: none; }
+.autocomplete button { width: 100%; align-items: center; gap: 10px; font-size: 16px; color: var(--text); }
+.autocomplete button.onlist { border: 1.5px solid var(--accent); }
+.autocomplete button.onlist .muted { color: var(--accent); }
+.autocomplete button.addnew { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.autocomplete .ac-label { font-size: 12px; color: var(--muted); padding: 6px 4px 0; text-transform: uppercase; letter-spacing: .04em; }
+.entry-wrap.flash { animation: flash 1.2s ease-out; }
+@keyframes flash { 0% { background: var(--accent-soft); } 30% { background: color-mix(in srgb, var(--accent) 35%, transparent); } 100% { background: var(--accent-soft); } }
