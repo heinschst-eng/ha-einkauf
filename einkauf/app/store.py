@@ -347,10 +347,10 @@ class Store:
                      (list_id, it["id"], None if fixed else qty, store, user, time.time(), source))
         if part:
             self.x("INSERT INTO entry_parts(entry_id,src,label,qty) VALUES(?,?,?,?)", (eid, part[0], part[1], qty))
-        if fixed:
-            if part:
-                self._recalc(eid)
-            else:
+        if part:
+            self._recalc(eid)
+        elif fixed:
+            if True:
                 self._set_packs(eid, it, qtymod.packs_for(
                     qtymod.need_amount(qty, it["pack_amount"], it["pack_unit"], False), it["pack_amount"]))
         self.x("DELETE FROM snoozes WHERE item_id=?", (it["id"],))
@@ -366,10 +366,12 @@ class Store:
             return                         # Menge wurde von Hand festgelegt
         parts = self.q("SELECT src, qty FROM entry_parts WHERE entry_id=? ORDER BY id", (entry_id,))
         if e["pack_amount"] is not None:   # erst alles addieren, dann auf ganze Packungen aufrunden
-            total = sum(qtymod.need_amount(p["qty"], e["pack_amount"], e["pack_unit"], p["src"] != "manual") for p in parts)
+            total = sum(qtymod.need_amount(x, e["pack_amount"], e["pack_unit"], p["src"] != "manual") or 0
+                        for p in parts for x in qtymod.split_parts(p["qty"]))
             self._set_packs(entry_id, e, qtymod.packs_for(total, e["pack_amount"]) if parts else 1)
             return
-        self.x("UPDATE entries SET qty=? WHERE id=?", (qtymod.combine([p["qty"] for p in parts]), entry_id))
+        self.x("UPDATE entries SET qty=? WHERE id=?",
+               (qtymod.combine([x for p in parts for x in qtymod.split_parts(p["qty"])]), entry_id))
 
     def set_pack(self, item_id, amount, unit):
         """Feste Packungsgroesse setzen (amount None = keine) und offene Eintraege umrechnen."""
@@ -709,13 +711,19 @@ class Store:
         lid = self.shop_list_id()
         merge = merge or {}
         label = dish["short"] or short_name(dish["name"])
+        grouped = {}                       # gleicher Artikel mehrfach im Rezept -> ein Anteil
         for line in lines:
             name, qty = parse_ingredient(line)
             if not name:
                 continue
             name = merge.get(line) or name
-            _, new = self.add_item(lid, name, qty, user, source="essen", part=(f"meal:{meal_id}", label))
-            (result["added"] if new else result["summed"]).append(name)
+            g = grouped.setdefault(name.lower(), {"name": name, "qty": []})
+            if qty:
+                g["qty"].append(qty)
+        for g in grouped.values():
+            _, new = self.add_item(lid, g["name"], " + ".join(g["qty"]) or None, user, source="essen",
+                                   part=(f"meal:{meal_id}", label))
+            (result["added"] if new else result["summed"]).append(g["name"])
         self.x("UPDATE meals SET lines=? WHERE id=?", (json.dumps(list(lines), ensure_ascii=False), meal_id))
         return result
 

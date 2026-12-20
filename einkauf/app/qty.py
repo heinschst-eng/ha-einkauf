@@ -138,10 +138,10 @@ def need_amount(q, amount, unit, recipe):
     """Wie viel (in Packungs-Basiseinheit) eine Mengenangabe bedeutet.
     Getippte Zahl ohne Einheit = Anzahl Packungen; Rezept-Zahl bei Stueck-Artikeln = Einzelstuecke."""
     if not q:
-        return amount
+        return None
     p = parse(q)
     if p is None:
-        return amount
+        return None
     a, u = p
     if u == unit:
         if u == "" and not recipe:
@@ -151,9 +151,16 @@ def need_amount(q, amount, unit, recipe):
         return a
     if u == "" or u in CONTAINERS:
         return a * amount
-    return amount                     # unvergleichbar (z. B. EL bei 200 g) -> eine Packung
+    return None                       # unvergleichbar (z. B. EL bei 200 g): zaehlt nur, wenn sonst nichts da ist
 
 
 def packs_for(total, amount):
     import math
+    if not total:
+        return 1
     return max(1, math.ceil(total / amount - 1e-9))
+
+
+def split_parts(q):
+    """'250 g + 2 EL' -> ['250 g', '2 EL'] (mehrere Zeilen eines Rezepts fuer denselben Artikel)"""
+    return [x.strip() for x in (q or "").split(" + ") if x.strip()]

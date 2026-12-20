@@ -1,3 +1,6 @@
+## 0.10.3
+- Rezepte: gleicher Artikel mehrfach im Rezept wird zusammengerechnet; Angaben wie „2 EL“ bei fester Einheit zählen nur, wenn sonst keine Menge da ist
+
 ## 0.10.2
 - Offene App lädt sich nach einem Update automatisch neu (kein altes Aussehen mehr)
 
