@@ -1405,30 +1405,9 @@ function openBarcodeSheet(r, tgt) {
 $("#scan-btn").onclick = startScan;
 $("#pscan-btn").onclick = startScan;
 
-function renderBarcodes() {
-  const list = S.barcodes || [];
-  $("#barcode-list").innerHTML = list.length ? list.map((b) => `<div class="tag-row"><div class="txt"><b>${esc(b.item)}</b>
-      <small>${esc([b.product, b.brand].filter(Boolean).join(" · ") || "ohne Produktdaten")} · ${esc(b.code)}${b.scans ? ` · ${b.scans}× gescannt` : ""}</small></div>
-      <button class="btn-ghost danger" data-bcdel="${esc(b.code)}">✕</button></div>`).join("")
-    : `<p class="muted">Noch keine Barcodes. Auf der Liste neben dem Eingabefeld auf den Strichcode tippen.</p>`;
-  $$("[data-bcdel]").forEach((b) => (b.onclick = async () => {
-    if (await ask("Barcode löschen?", "Beim nächsten Scan fragt die App wieder, was es ist.")) { await api({ op: "delete_barcode", code: b.dataset.bcdel }); load(); }
-  }));
-}
-
 function renderMore() {
   renderStores();
-  renderBarcodes();
   renderDishesMore();
-  const learn = S.tag_learn;
-  $("#tag-learn").textContent = learn ? `Jetzt Tag scannen … (${learn} s)` : "NFC-Tag anlernen";
-  $("#tag-list").innerHTML = S.tags.length ? S.tags.map((t) => `<div class="tag-row"><div class="txt"><b>${esc(t.item)}</b>
-      <small>${esc(t.tag_id)}${t.list && t.list !== "Einkauf" ? " · " + esc(t.list) : ""}</small></div>
-      <button class="btn-ghost" data-qr="${esc(t.tag_id)}" data-item="${esc(t.item)}">QR</button>
-      <button class="btn-ghost danger" data-del="${esc(t.tag_id)}">✕</button></div>`).join("")
-    : `<p class="muted">Noch keine Tags.</p>`;
-  $$("[data-qr]").forEach((b) => (b.onclick = () => showQr(b.dataset.qr, b.dataset.item)));
-  $$("[data-del]").forEach((b) => (b.onclick = async () => { if (await ask("Tag löschen?", "Beim Scannen kommt dann nichts mehr auf die Liste.")) { await api({ op: "delete_tag", tag_id: b.dataset.del }); load(); } }));
 
   const q = norm($("#catalog-search").value || "");
   const items = S.catalog.filter((c) => !q || norm(c.name).includes(q)).slice(0, 80);
@@ -1446,14 +1425,6 @@ function renderMore() {
 }
 $("#catalog-search").addEventListener("input", renderMore);
 $("#dish-search").addEventListener("input", renderDishesMore);
-let learnTimer = null;
-$("#tag-learn").onclick = async () => {
-  await api({ op: "tag_learn", on: true });
-  toast("Jetzt den NFC-Tag mit dem Handy scannen");
-  clearInterval(learnTimer);
-  learnTimer = setInterval(() => { if (S.tag_learn > 0) { S.tag_learn--; if (view === "more") renderMore(); } else clearInterval(learnTimer); }, 1000);
-  load();
-};
 function showQr(tagId, item) {
   openSheet(`<h3>${esc(item)}</h3><div class="qr"><img src="${qrImg(TAG_URL(tagId), 6)}" alt="QR"></div>
     <p class="muted">Mit der Home-Assistant-App oder der Handykamera scannen – ${esc(item)} landet auf der Liste.
@@ -1462,20 +1433,6 @@ function showQr(tagId, item) {
     $("#qr-print-one", sh).onclick = () => printLabels([{ tag_id: tagId, item }]);
   });
 }
-$("#qr-new").onclick = () => openSheet(`<h3>QR-Etikett erstellen</h3>
-  <label>Artikel</label><input type="text" id="qn-item" list="catalog-list" placeholder="z. B. Klopapier">
-  <div class="sheet-actions"><button class="btn" id="qn-ok">Erstellen</button></div>`, (sh) => {
-  ensureCatalogDatalist();
-  $("#qn-item", sh).focus();
-  $("#qn-ok", sh).onclick = async () => {
-    const item = $("#qn-item").value.trim();
-    if (!item) return;
-    const r = await api({ op: "new_qr_tag", item });
-    await load();
-    showQr(r.tag_id, item);
-  };
-});
-$("#qr-print").onclick = () => printLabels(S.tags.map((t) => ({ tag_id: t.tag_id, item: t.item })));
 function printLabels(tags) {
   if (!tags.length) return toast("Noch keine Tags");
   $("#print-area").innerHTML = tags.map((t) => `<div class="label"><img src="${qrImg(TAG_URL(t.tag_id), 6)}"><div>${esc(t.item)}</div></div>`).join("");

@@ -1,3 +1,6 @@
+## 0.10.1
+- Mehr: Bereiche „NFC-Tags & QR-Codes“ und „Barcodes“ entfernt – alles in den Stammdaten des Artikels
+
 ## 0.10.0
 - Stammdaten: Barcode, QR-Etikett und NFC-Tag direkt am Artikel hinzufügen, anzeigen und löschen
 - Barcode scannen oder eintippen; schon vergebene Codes lassen sich umhängen
