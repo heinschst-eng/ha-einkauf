@@ -1,3 +1,6 @@
+## 0.13.2
+- Fenster (z. B. „Neu: …“) werden nicht mehr von der Tastatur verdeckt: Tastatur schließt beim Öffnen, beim Tippen rutscht das Fenster nach oben
+
 ## 0.13.1
 - Logos in höherer Auflösung (Web-Manifest, Apple-Touch-Symbol); kleine Symbole werden einmal neu geholt
 

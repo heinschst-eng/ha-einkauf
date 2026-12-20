@@ -434,3 +434,6 @@ a.small { color: var(--accent); display: inline-block; margin-top: 8px; text-dec
 .logo-edit .chips { margin-top: 8px; }
 .store-row { gap: 10px; }
 .store-row .slogo { flex: none; }
+
+/* Fenster beim Tippen oben anzeigen (Tastatur verdeckt sonst den unteren Bereich) */
+#sheet.kb { top: 0; bottom: auto; border-radius: 0 0 20px 20px; max-height: 52vh; padding-bottom: 18px; animation: none; }

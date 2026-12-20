@@ -71,6 +71,9 @@ function toast(text, undo) {
 }
 
 function openSheet(html, onMount) {
+  const ae = document.activeElement;              // Tastatur vom Eingabefeld schliessen, sonst verdeckt sie das Fenster
+  if (ae && ae !== document.body && !$("#sheet").contains(ae)) ae.blur();
+  $("#sheet").classList.remove("kb");
   $("#toast").hidden = true;
   $("#sheet").innerHTML = html;
   $("#sheet").hidden = false;
@@ -79,6 +82,16 @@ function openSheet(html, onMount) {
   syncHistory();
 }
 function closeSheet() { $("#sheet").hidden = true; $("#sheet-backdrop").hidden = true; syncHistory(); }
+// Tippt man im Fenster in ein Feld, rutscht es nach oben – die Tastatur der HA-App verdeckt sonst den unteren Teil
+const isTyping = (el) => el && (el.tagName === "TEXTAREA" || (el.tagName === "INPUT" && !["checkbox", "radio", "file", "button"].includes(el.type)));
+$("#sheet").addEventListener("focusin", (e) => {
+  if (!isTyping(e.target)) return;
+  $("#sheet").classList.add("kb");
+  setTimeout(() => e.target.scrollIntoView({ block: "center", behavior: "smooth" }), 250);
+});
+$("#sheet").addEventListener("focusout", () => setTimeout(() => {
+  if (!isTyping(document.activeElement) || !$("#sheet").contains(document.activeElement)) $("#sheet").classList.remove("kb");
+}, 120));
 
 // Zuruecktaste (Android/HA-App): schliesst erst Fenster, Rueckfragen, aufgeklappte Zeilen, dann zurueck zur Liste.
 // Solange etwas offen ist, liegt genau ein eigener Eintrag im Verlauf.
