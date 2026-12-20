@@ -14,6 +14,7 @@ from categories import CAT_IDS, CATEGORIES, guess_category
 DAY = 86400.0
 SESSION_GAP = 45 * 60          # neue Einkaufs-Sitzung nach 45 min Pause
 DONE_KEEP = 18 * 3600          # erledigte Eintraege so lange sichtbar
+FAST_UNDO = 5                  # so schnell zurueckgenommen = Fehlklick, kein Kauf
 SUGGEST_NOW = 0.85             # Anteil des Rhythmus, ab dem ein Artikel "faellig" ist
 MIN_PURCHASES = 3              # ab so vielen Kaeufen wird ein Rhythmus gelernt
 
@@ -445,8 +446,8 @@ class Store:
         e = self.one("SELECT e.*, i.name FROM entries e JOIN items i ON i.id=e.item_id WHERE e.id=?", (entry_id,))
         if not e:
             return None
-        if e["done"] and e["done_at"] and time.time() - e["done_at"] < 15 * 60:
-            self.uncheck(entry_id)            # eben erst abgehakt: einfach rueckgaengig
+        if e["done"] and e["done_at"] and time.time() - e["done_at"] < FAST_UNDO:
+            self.uncheck(entry_id)            # Fehlklick: Kauf zaehlt nicht fuer die Statistik
             return entry_id
         eid, _ = self.add_item(e["list_id"], e["name"], e["qty"], user, "app", e["store"])
         return eid
@@ -751,11 +752,19 @@ class Store:
     def entries(self, list_id):
         rows = self.q("""SELECT e.id, e.item_id, e.qty, e.note, e.store, e.done, e.done_by, e.done_at,
                                 e.added_by, e.source, e.qty_fixed, i.name, i.category, i.default_store,
+                                (SELECT MAX(ts) FROM purchases pu WHERE pu.item_id=e.item_id
+                                  AND (e.purchase_id IS NULL OR pu.id<>e.purchase_id)) AS last_ts,
+                                (SELECT pu.store || char(31) || COALESCE(pu.user,'') FROM purchases pu WHERE pu.item_id=e.item_id
+                                  AND (e.purchase_id IS NULL OR pu.id<>e.purchase_id) ORDER BY ts DESC LIMIT 1) AS last_info,
+                                (SELECT COUNT(*) FROM purchases pu WHERE pu.item_id=e.item_id) AS buys,
+                                e.added_at,
                                 (SELECT GROUP_CONCAT(COALESCE(d.short, m.title, p.label), char(31)) FROM entry_parts p
                                  LEFT JOIN meals m ON p.src = 'meal:' || m.id LEFT JOIN dishes d ON d.id = m.dish_id
                                  WHERE p.entry_id=e.id AND p.src LIKE 'meal:%') AS meals
                          FROM entries e JOIN items i ON i.id=e.item_id WHERE e.list_id=?""", (list_id,))
         for r in rows:
+            li = (r.pop("last_info") or "").split("\x1f")
+            r["last_store"], r["last_by"] = (li[0] or None, li[1] or None) if len(li) == 2 else (None, None)
             if r["meals"]:
                 seen = []
                 for x in r["meals"].split("\x1f"):

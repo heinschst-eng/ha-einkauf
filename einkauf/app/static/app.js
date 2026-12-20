@@ -150,35 +150,80 @@ function ensureCatalogDatalist() {
 }
 
 // ---------- Liste
-function entryRow(e, opts = {}) {
+const openEntries = new Set();   // ausgeklappte Zeilen
+
+function entryDetails(e, list) {
+  const rows = [];
+  if (e.added_by || e.added_at) rows.push(`<div class="det"><span class="ico">👤</span>Angelegt${e.added_by ? ` von <b>${esc(e.added_by)}</b>` : ""}${e.added_at ? `, ${esc(ago(e.added_at))}` : ""}</div>`);
+  if (e.meals) rows.push(`<div class="det"><span class="ico">🍽</span>Für <b>${esc(e.meals)}</b></div>`);
+  rows.push(`<div class="det"><span class="ico">🕒</span>${e.last_ts
+    ? `Zuletzt gekauft ${esc(ago(e.last_ts))}${e.last_store ? ` bei ${esc(e.last_store)}` : ""}${e.last_by ? ` (${esc(e.last_by)})` : ""}${e.buys > 1 ? ` · ${e.buys}× insgesamt` : ""}`
+    : "Noch nie gekauft"}</div>`);
+  if (e.note) rows.push(`<div class="det"><span class="ico">📝</span>${esc(e.note)}</div>`);
+  let move = "";
+  if (list.kind === "shop" && S.stores.length > 1) {
+    const cur = storeOf(e);
+    move = `<div class="det-label">Bei ${esc(cur)} nicht da? Ab zu:</div>
+      <div class="chips">${S.stores.filter((x) => x !== cur).map((x) => `<button class="chip move" data-move="${e.id}|${esc(x)}">${esc(x)}</button>`).join("")}</div>`;
+  }
+  return `<div class="details" data-details="${e.id}">${rows.join("")}${move}
+    <div class="det-actions"><button class="btn-ghost small" data-editentry="${e.id}">Bearbeiten</button>
+    <button class="btn-ghost small danger" data-delentry="${e.id}">Entfernen</button></div></div>`;
+}
+
+function entryRow(e, opts = {}, list = null) {
   const meta = [];
   if (e.meals && !e.done) meta.push(`<span class="for">🍽 ${esc(e.meals)}</span>`);
-  if (e.note) meta.push(esc(e.note));
+  if (e.note && !e.done) meta.push(esc(e.note));
   if (e.done && e.done_at) meta.push(`${esc(ago(e.done_at))}${e.done_by ? " · " + esc(e.done_by) : ""}`);
-  return `<div class="entry ${e.done ? "done" : ""}" data-id="${e.id}">
+  const open = !e.done && openEntries.has(e.id);
+  return `<div class="entry-wrap ${open ? "open" : ""}"><div class="entry ${e.done ? "done" : ""}" data-id="${e.id}">
     <span class="dot" style="background:${catColor(e.category)}"></span>
-    <span class="box">${e.done ? "✓" : ""}</span>
+    <button class="box" data-box="${e.id}" aria-label="${e.done ? "Wieder auf die Liste" : "Abhaken"}">${e.done ? "✓" : ""}</button>
     <div class="main"><div class="name">${esc(e.name)}${e.qty ? `<span class="qty">${esc(e.qty)}</span>` : ""}</div>
       ${meta.length ? `<div class="meta">${meta.join(" · ")}</div>` : ""}</div>
-    ${opts.noEdit ? "" : `<button class="edit" data-edit="${e.id}" aria-label="Bearbeiten">⋯</button>`}
-  </div>`;
+    ${e.done ? "" : `<span class="chev">${open ? "▾" : "▸"}</span>`}
+  </div>${open && list ? entryDetails(e, list) : ""}</div>`;
 }
 
 function bindEntries(root, list) {
+  const find = (id) => list.entries.find((x) => x.id === id);
   $$(".entry", root).forEach((el) => {
     el.onclick = async (ev) => {
       const id = +el.dataset.id;
-      if (ev.target.closest(".edit")) return openEntrySheet(list.entries.find((e) => e.id === id), list);
-      const e = list.entries.find((x) => x.id === id);
-      vibrate();
+      const e = find(id);
+      if (!e) return;
+      if (ev.target.closest(".box")) {           // nur der Kreis hakt ab
+        vibrate();
+        if (e.done) { await api({ op: "readd", id }); toast(`${e.name} wieder auf der Liste`); load(); return; }
+        el.classList.add("done", "leaving");
+        openEntries.delete(id);
+        const store = list.kind === "shop" && storeTab !== "Alle" ? storeTab : null;
+        await api({ op: "check", id, store });
+        toast(`${e.name} erledigt`, async () => { await api({ op: "uncheck", id }); load(); });
+        load();
+        return;
+      }
       if (e.done) { await api({ op: "readd", id }); toast(`${e.name} wieder auf der Liste`); load(); return; }
-      el.classList.add("done", "leaving");
-      const store = list.kind === "shop" && storeTab !== "Alle" ? storeTab : null;
-      await api({ op: "check", id, store });
-      toast(`${e.name} erledigt`, async () => { await api({ op: "uncheck", id }); load(); });
-      load();
+      openEntries.has(id) ? openEntries.delete(id) : openEntries.add(id);   // Zeile: Details auf/zu
+      render();
     };
   });
+  $$("[data-move]", root).forEach((b) => (b.onclick = async () => {
+    const [id, st] = b.dataset.move.split("|");
+    await api({ op: "update_entry", id: +id, data: { store: st } });
+    openEntries.delete(+id);
+    toast(`${find(+id).name} → ${st}`);
+    load();
+  }));
+  $$("[data-editentry]", root).forEach((b) => (b.onclick = () => openEntrySheet(find(+b.dataset.editentry), list)));
+  $$("[data-delentry]", root).forEach((b) => (b.onclick = async () => {
+    const e = find(+b.dataset.delentry);
+    await api({ op: "delete_entry", id: e.id });
+    openEntries.delete(e.id);
+    toast(`${e.name} entfernt`, async () => { await api({ op: "add_item", name: e.name, qty: e.qty }); load(); });
+    load();
+  }));
 }
 
 function renderShop() {
@@ -211,7 +256,7 @@ function renderShop() {
     if (!ids.length) continue;
     const learned = S.learned_sessions[s];
     html += `<div class="group">${storeTab === "Alle" ? `<div class="group-title"><b>${esc(s)}</b><small>${ids.length} Artikel</small></div>` : ""}
-      <div class="entries">${ids.map((id) => entryRow(byId[id])).join("")}</div>
+      <div class="entries">${ids.map((id) => entryRow(byId[id], {}, list)).join("")}</div>
       ${storeTab !== "Alle" ? `<div class="muted" style="font-size:12px;margin:6px 4px">${learned ? `Sortiert nach eurem Laufweg (${learned} Einkäufe gelernt)` : "Sortiert nach Kategorie – lernt mit jedem Einkauf euren Laufweg"}</div>` : ""}
     </div>`;
   }
@@ -817,7 +862,7 @@ function renderProjects() {
   $("#title").textContent = p.name;
   const open = p.entries.filter((e) => !e.done).sort((a, b) => a.added_at - b.added_at);
   const done = p.entries.filter((e) => e.done);
-  $("#project-list").innerHTML = (open.length ? `<div class="entries">${open.map((e) => entryRow(e)).join("")}</div>` : `<div class="empty"><b>Noch leer</b>Material oben eintragen.</div>`)
+  $("#project-list").innerHTML = (open.length ? `<div class="entries">${open.map((e) => entryRow(e, {}, p)).join("")}</div>` : `<div class="empty"><b>Noch leer</b>Material oben eintragen.</div>`)
     + (done.length ? `<h2>Erledigt</h2><div class="entries">${done.map((e) => entryRow(e, { noEdit: true })).join("")}</div>` : "");
   bindEntries($("#project-list"), p);
 }
@@ -1031,5 +1076,34 @@ $$("#tabbar button").forEach((b) => (b.onclick = () => {
   window.scrollTo(0, 0);
   render();
 }));
+
+// Farben des aktiven Home-Assistant-Designs uebernehmen (Ingress laeuft im gleichen Ursprung)
+const HA_VARS = { "--accent": "--primary-color", "--bg": "--primary-background-color", "--card": "--card-background-color",
+  "--text": "--primary-text-color", "--muted": "--secondary-text-color", "--line": "--divider-color",
+  "--danger": "--error-color", "--warn": "--warning-color" };
+let lastTheme = "";
+function applyHaTheme() {
+  try {
+    const pd = window.parent && window.parent !== window ? window.parent.document : null;
+    if (!pd) return;
+    const cs = getComputedStyle(pd.documentElement);
+    const root = document.documentElement;
+    const vals = Object.entries(HA_VARS).map(([mine, ha]) => [mine, cs.getPropertyValue(ha).trim()]);
+    const sig = vals.map((v) => v[1]).join("|");
+    if (sig === lastTheme) return;
+    lastTheme = sig;
+    for (const [mine, v] of vals) if (v) root.style.setProperty(mine, v); else root.style.removeProperty(mine);
+    const dark = cs.getPropertyValue("--primary-background-color").trim();
+    if (dark) {
+      const c = document.createElement("canvas").getContext("2d");
+      c.fillStyle = dark;
+      const hex = c.fillStyle.replace("#", "");
+      const lum = hex.length === 6 ? (parseInt(hex.slice(0, 2), 16) * 299 + parseInt(hex.slice(2, 4), 16) * 587 + parseInt(hex.slice(4, 6), 16) * 114) / 1000 : 0;
+      root.dataset.scheme = lum < 128 ? "dark" : "light";
+    }
+  } catch (e) { /* anderer Ursprung oder ausserhalb von HA: eigene Standardfarben */ }
+}
+applyHaTheme();
+setInterval(applyHaTheme, 4000);
 
 load().then(connectWs);

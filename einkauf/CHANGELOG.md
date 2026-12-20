@@ -1,3 +1,8 @@
+## 0.5.0
+- Abhaken nur über den Kreis; Zeile antippen klappt Details auf (angelegt von, Rezepte, zuletzt gekauft, „nicht da? ab zu …“)
+- Schnell zurückgenommene Häkchen (unter 5 s) zählen nicht als Kauf
+- Farben aus dem aktiven Home-Assistant-Design
+
 ## 0.4.4
 - Erklärung zu „Personen“ in der Konfiguration
 
