@@ -135,6 +135,44 @@ def is_staple(line: str):
     return bool(name) and name.lower() in STAPLES
 
 
+# Grundsortiment mit typischen Packungsgroessen (Discounter). Gemuese, das in Rezepten meist
+# stueckweise vorkommt, zaehlt in Stueck. Vorhandene Artikel bekommen nur eine Einheit, wenn sie noch keine haben.
+BASE_ITEMS = [
+    ("Milch", "milch", 1, "l"), ("Butter", "milch", 250, "g"), ("Eier", "milch", 10, "Stück"),
+    ("Quark", "milch", 500, "g"), ("Joghurt", "milch", 500, "g"), ("Frischkäse", "milch", 200, "g"),
+    ("Schmand", "milch", 200, "g"), ("Creme Fraiche|Crème fraîche", "milch", 200, "g"), ("Sahne|Süße Sahne|Schlagsahne", "milch", 200, "ml"),
+    ("Mozzarella", "milch", 125, "g"), ("Reibekäse|Mozzarella Reibekäse|Geriebener Käse", "milch", 200, "g"), ("Parmesan", "milch", 100, "g"),
+    ("Mehl", "vorrat", 1, "kg"), ("Zucker", "vorrat", 1, "kg"), ("Nudeln", "vorrat", 500, "g"),
+    ("Spaghetti", "vorrat", 500, "g"), ("Reis", "vorrat", 1, "kg"), ("Haferflocken", "vorrat", 500, "g"),
+    ("Paniermehl", "vorrat", 500, "g"), ("Lasagneplatte", "vorrat", 500, "g"),
+    ("Hackfleisch", "fleisch", 500, "g"), ("Rinderhackfleisch", "fleisch", 500, "g"),
+    ("Dosen Tomaten|Gehackte Tomaten|Tomaten aus der Dose", "konserven", 400, "g"), ("Passierte Tomaten", "konserven", 500, "g"),
+    ("Kidneybohnen", "konserven", 400, "g"), ("Mais", "konserven", 285, "g"), ("Kokosmilch", "konserven", 400, "ml"),
+    ("Salz", "gewuerze", 500, "g"), ("Öl|Rapsöl|Sonnenblumenöl", "gewuerze", 1, "l"), ("Olivenöl", "gewuerze", 500, "ml"),
+    ("Essig", "konserven", 1, "l"), ("Backpulver", "gewuerze", 1, "Packung"),
+    ("Kartoffeln", "obst", 2.5, "kg"), ("Zwiebel", "obst", 1, "Stück"), ("Paprika", "obst", 1, "Stück"),
+    ("Knoblauch", "obst", 1, "Stück"), ("Zitronen", "obst", 1, "Stück"), ("Gurke", "obst", 1, "Stück"),
+    ("Brot", "brot", 1, "Stück"), ("Toast", "brot", 1, "Packung"),
+    ("Kaffeebohnen", "fruehstueck", 1, "kg"),
+    ("Klopapier|Toilettenpapier", "drogerie", 1, "Packung"), ("Küchenrolle", "drogerie", 1, "Packung"),
+    ("Spülmittel", "haushalt", 1, "Flasche"), ("Spülmaschinentabs", "haushalt", 1, "Packung"),
+    ("Spülmaschinensalz", "haushalt", 1, "Packung"), ("Müllbeutel", "haushalt", 1, "Rolle"),
+]
+
+
+def name_variants(name):
+    """Einzahl/Mehrzahl-Varianten: 'Zwiebeln' -> 'Zwiebel', 'Ei' -> 'Eier' usw."""
+    n = name.strip()
+    low = n.lower()
+    out = []
+    for suf in ("en", "n", "e", "s", "er"):
+        if low.endswith(suf) and len(n) - len(suf) >= 3:
+            out.append(n[: -len(suf)])
+    for suf in ("n", "en", "e", "s", "er"):
+        out.append(n + suf)
+    return [v for v in dict.fromkeys(out) if v.lower() != low]
+
+
 class NameTaken(Exception):
     def __init__(self, name, item_id):
         super().__init__(name)
@@ -187,6 +225,7 @@ class Store:
         if not self.db.execute("SELECT 1 FROM lists WHERE kind='shop'").fetchone():
             self.db.execute("INSERT INTO lists(name,kind,icon,created,sort) VALUES('Einkauf','shop','mdi:cart',?,0)", (time.time(),))
         self.db.commit()
+        self.seed_base_items()
 
     # ------------------------------------------------------------ Maerkte
     @property
@@ -264,9 +303,52 @@ class Store:
         return self.one("SELECT id FROM lists WHERE kind='shop' ORDER BY sort,id LIMIT 1")["id"]
 
     # ------------------------------------------------------------ items
+    def find_item(self, name):
+        """Artikel per Name finden, auch in Einzahl/Mehrzahl ('Zwiebeln' findet 'Zwiebel')."""
+        name = (name or "").strip()
+        if not name:
+            return None
+        it = self.one("SELECT * FROM items WHERE name=? COLLATE NOCASE", (name,))
+        if it:
+            return it
+        for v in name_variants(name):
+            it = self.one("SELECT * FROM items WHERE name=? COLLATE NOCASE", (v,))
+            if it:
+                return it
+        return None
+
+    def ensure_items(self, lines):
+        """Zutaten eines Rezepts als Artikel anlegen, falls es sie noch nicht gibt."""
+        for line in lines or []:
+            n, _ = parse_ingredient(line)
+            if n and len(n) >= 3 and not re.fullmatch(r"(el|tl|msp|prise\w*)", n, re.I):
+                self.get_or_create_item(n)
+
+    def seed_base_items(self):
+        if self.one("SELECT 1 FROM settings WHERE key='base_items_v1'"):
+            return
+        # doppelte Einzahl/Mehrzahl-Artikel zusammenlegen (z. B. Zwiebeln -> Zwiebel)
+        for it in self.q("SELECT * FROM items ORDER BY length(name)"):
+            if not self.one("SELECT 1 FROM items WHERE id=?", (it["id"],)):
+                continue
+            for v in name_variants(it["name"]):
+                other = self.one("SELECT * FROM items WHERE name=? COLLATE NOCASE AND id<>?", (v, it["id"]))
+                if other and len(other["name"]) > len(it["name"]):
+                    self.merge_items(other["id"], it["id"])
+        for names, cat, amount, unit in BASE_ITEMS:
+            alts = names.split("|")
+            name = alts[0]
+            it = next((x for x in (self.find_item(n) for n in alts) if x), None)
+            if not it:
+                iid = self.x("INSERT INTO items(name,category,created) VALUES(?,?,?)", (name, cat, time.time()))
+                it = self.one("SELECT * FROM items WHERE id=?", (iid,))
+            if it["pack_amount"] is None:
+                self.set_pack(it["id"], amount, unit)
+        self.x("INSERT OR REPLACE INTO settings(key,value) VALUES('base_items_v1','1')")
+
     def get_or_create_item(self, name):
         name = name.strip()
-        it = self.one("SELECT * FROM items WHERE name=? COLLATE NOCASE", (name,))
+        it = self.find_item(name)
         if it:
             return it
         iid = self.x("INSERT INTO items(name,category,created) VALUES(?,?,?)",
@@ -364,7 +446,7 @@ class Store:
                 name = name[:m.start()].strip()
             if not name:
                 continue
-            known = self.one("SELECT 1 FROM items WHERE name=? COLLATE NOCASE", (name.strip(),))
+            known = self.find_item(name)
             eid, new = self.add_item(list_id, name, qty, user, source, store=st)
             if created is not None and not known:
                 created.append({"entry_id": eid, "name": name.strip(), "qty": qty})
@@ -755,11 +837,13 @@ class Store:
             ingredients = json.loads(dish["ingredients"] or "[]")
         ingredients = [i.strip() for i in (ingredients or []) if i and i.strip()]
         ing_json = json.dumps(ingredients, ensure_ascii=False)
+        self.ensure_items(ingredients) if dish else None
         if dish:
             self.x("""UPDATE dishes SET ingredients=?, used=used+1, last_used=?, url=COALESCE(?,url),
                       image=COALESCE(?,image), servings=COALESCE(?,servings) WHERE id=?""",
                    (ing_json, time.time(), url, image, servings, dish["id"]))
             return self.one("SELECT * FROM dishes WHERE id=?", (dish["id"],)), ingredients
+        self.ensure_items(ingredients)
         did = self.x("INSERT INTO dishes(name,short,ingredients,used,last_used,url,image,servings) VALUES(?,?,?,1,?,?,?,?)",
                      (title, short_name(title), ing_json, time.time(), url, image, servings))
         return self.one("SELECT * FROM dishes WHERE id=?", (did,)), ingredients
@@ -775,6 +859,9 @@ class Store:
             if not name:
                 continue
             name = merge.get(line) or name
+            known = self.find_item(name)
+            if known:
+                name = known["name"]
             g = grouped.setdefault(name.lower(), {"name": name, "qty": []})
             if qty:
                 g["qty"].append(qty)
@@ -842,6 +929,7 @@ class Store:
             raise ValueError(f"Ein Rezept „{name}“ gibt es schon")
         old_all = json.loads(d["ingredients"] or "[]")
         new_all = [i.strip() for i in ingredients if i and i.strip()]
+        self.ensure_items(new_all)
         self.x("UPDATE dishes SET name=?, short=?, ingredients=?, url=? WHERE id=?",
                (name, (short or "").strip() or short_name(name), json.dumps(new_all, ensure_ascii=False),
                 (url or "").strip() or None, dish_id))

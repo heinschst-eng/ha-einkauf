@@ -393,3 +393,10 @@ a.small { color: var(--accent); display: inline-block; margin-top: 8px; text-dec
 .det-link { width: 100%; text-align: left; background: transparent; border: 0; padding: 5px 0; cursor: pointer; font: inherit; }
 .det-link b { color: var(--accent); }
 .det-link .go { margin-left: auto; color: var(--accent); padding-right: 4px; }
+
+/* Zutaten-Vorschlaege im Rezept */
+.ing-ac { margin: -2px 0 8px; display: flex; flex-direction: column; gap: 4px; }
+.ing-ac button { display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; border-radius: 10px;
+  background: var(--bg); border: 1px solid var(--line); color: var(--text); text-align: left; font-size: 15px; }
+.ing-ac button small { color: var(--accent); }
+.ing-ac .ing-new { font-size: 13px; color: var(--muted); padding: 2px 4px; }

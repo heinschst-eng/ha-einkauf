@@ -1010,6 +1010,36 @@ async function saveMeal(key, add) {
 }
 
 // Rezept bearbeiten: Name, Kurzname, Link, Zutaten (Menge + Bezeichnung)
+// Zutaten im Rezept: Vorschlaege aus den Stammdaten (neue Namen werden beim Speichern angelegt)
+function bindIngSuggest(inp) {
+  const row = inp.closest(".ing-row");
+  const close = () => { const n = row.nextElementSibling; if (n && n.classList.contains("ing-ac")) n.remove(); };
+  const show = () => {
+    close();
+    const raw = inp.value.trim();
+    const q = norm(raw);
+    if (q.length < 2) return;
+    const stem = q.replace(/(en|n|e|s|er)$/, "");
+    const hits = S.catalog.filter((c) => { const n = norm(c.name); return n !== q && (n.includes(q) || (stem.length >= 3 && n.startsWith(stem))); })
+      .sort((a, b) => (norm(a.name).startsWith(q) ? 0 : 1) - (norm(b.name).startsWith(q) ? 0 : 1) || a.name.length - b.name.length)
+      .slice(0, 5);
+    const exact = S.catalog.some((c) => norm(c.name) === q);
+    if (!hits.length && exact) return;
+    const box = document.createElement("div");
+    box.className = "ing-ac";
+    box.innerHTML = hits.map((h) => `<button data-n="${esc(h.name)}"><span>${esc(h.name)}</span>${h.pack ? `<small>${esc(h.pack)}</small>` : ""}</button>`).join("")
+      + (!exact && !hits.length ? `<div class="ing-new">„${esc(raw)}“ wird beim Speichern als neuer Artikel angelegt</div>` : "");
+    row.after(box);
+    $$("button", box).forEach((b) => {
+      b.onmousedown = (e) => e.preventDefault();
+      b.onclick = () => { inp.value = b.dataset.n; close(); const q2 = $(".q", row); if (!q2.value) q2.focus(); };
+    });
+  };
+  inp.addEventListener("input", show);
+  inp.addEventListener("focus", show);
+  inp.addEventListener("blur", () => setTimeout(close, 150));
+}
+
 async function openDishSheet(meal, dishName) {
   const name = meal ? meal.dish : dishName;
   const { dish } = await api({ op: "get_dish", name });
@@ -1030,9 +1060,12 @@ async function openDishSheet(meal, dishName) {
     <div class="sheet-actions">${meal ? `<button class="btn-ghost danger" id="d-remove">Vom Tag entfernen</button>`
       : `<button class="btn-ghost danger" id="d-delete">Rezept löschen</button>`}<button class="btn" id="d-save">Speichern</button></div>`,
   (sh) => {
-    const bindRows = () => $$("[data-rm]", sh).forEach((b) => (b.onclick = () => {
-      collect(sh); rows.splice(+b.dataset.rm, 1); $("#d-rows", sh).innerHTML = rowsHtml(); bindRows();
-    }));
+    const bindRows = () => {
+      $$("[data-rm]", sh).forEach((b) => (b.onclick = () => {
+        collect(sh); rows.splice(+b.dataset.rm, 1); $("#d-rows", sh).innerHTML = rowsHtml(); bindRows();
+      }));
+      $$(".ing-row .t", sh).forEach(bindIngSuggest);
+    };
     bindRows();
     $("#d-addrow", sh).onclick = () => {
       collect(sh); rows.push({ qty: "", text: "" }); $("#d-rows", sh).innerHTML = rowsHtml(); bindRows();

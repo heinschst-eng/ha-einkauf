@@ -1,3 +1,8 @@
+## 0.12.0
+- Rezepte: Zutaten-Vorschläge aus den Stammdaten; neue Zutaten werden beim Speichern als Artikel angelegt
+- Einzahl/Mehrzahl werden erkannt (Zwiebeln = Zwiebel), doppelte Artikel einmalig zusammengelegt
+- Grundsortiment mit festen Einheiten angelegt (Milch 1 l, Mehl 1 kg, Eier 10 Stück …); vorhandene Einheiten bleiben
+
 ## 0.11.0
 - Schnellstart-Pfade für Verknüpfungen auf dem Startbildschirm: /<App>/scan öffnet direkt den Barcode-Scanner, /<App>/neu das Eingabefeld
 
