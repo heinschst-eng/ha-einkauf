@@ -1,10 +1,4 @@
 configuration:
-  stores:
-    name: Märkte
-    description: Nur Startwerte beim ersten Start – Märkte jetzt in der App unter Mehr → Märkte verwalten.
-  shop_zones:
-    name: Einkaufszonen
-    description: Nur Startwerte beim ersten Start – Orte jetzt in der App unter Mehr → Märkte festlegen.
   import_lists:
     name: Importlisten
     description: To-do-Listen (z. B. Alexa), deren Einträge automatisch übernommen und dort gelöscht werden.

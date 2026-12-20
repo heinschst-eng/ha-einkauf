@@ -1,3 +1,6 @@
+## 0.4.3
+- Veraltete Optionen „Märkte“ und „Einkaufszonen“ entfernt (werden in der App verwaltet)
+
 ## 0.4.2
 - Übernahme der Daten auch aus einer unverschlüsselten Home-Assistant-Sicherung (Umzug)
 
