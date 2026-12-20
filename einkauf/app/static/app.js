@@ -153,7 +153,7 @@ function ensureCatalogDatalist() {
 // ---------- Liste
 let openEntry = null;            // hoechstens eine ausgeklappte Zeile
 let pendingRender = false;
-const editingInline = () => !!(document.activeElement && document.activeElement.closest && document.activeElement.closest(".details"));
+const editingInline = () => { const a = document.activeElement; return !!(a && a.tagName === "INPUT" && a.closest(".details")); };
 function collapseEntry() {           // ohne Neuaufbau, damit der eigentliche Tipp nicht verloren geht
   if (openEntry === null) return;
   flushInline();
@@ -167,7 +167,9 @@ async function flushInline() {
   const d = inlineDirty;
   inlineDirty = null;
   if (!d) return;
-  await api({ op: "update_entry", id: d.id, data: { qty: d.qty, note: d.note } });
+  const data = { note: d.note };
+  if (d.packs !== undefined) data.packs = d.packs; else data.qty = d.qty;
+  await api({ op: "update_entry", id: d.id, data });
   load();
 }
 
@@ -178,7 +180,10 @@ function entryDetails(e, list) {
       <div><b>${esc(p.product)}</b><div class="muted">${esc([p.brand, p.qty].filter(Boolean).join(" · "))}</div></div></div>`);
   }
   rows.push(`<div class="inline-edit">
-      <input type="text" data-iqty value="${esc(e.qty || "")}" placeholder="Menge" enterkeyhint="done" aria-label="Menge">
+      ${e.pack !== null && e.pack !== undefined
+        ? `<div class="stepper"><button data-step="-1" aria-label="weniger">−</button><input type="number" inputmode="numeric" min="1" data-ipacks value="${e.packs || 1}" aria-label="Anzahl"><button data-step="1" aria-label="mehr">+</button></div>
+           ${e.pack ? `<span class="pack-lbl">× ${esc(e.pack)}</span>` : ""}`
+        : `<input type="text" data-iqty value="${esc(e.qty || "")}" placeholder="Menge" enterkeyhint="done" aria-label="Menge">`}
       <input type="text" data-inote value="${esc(e.note || "")}" placeholder="Notiz" enterkeyhint="done" aria-label="Notiz"></div>`);
   if (e.added_by || e.added_at) rows.push(`<div class="det"><span class="ico">👤</span><span>Angelegt${e.added_by ? ` von <b>${esc(e.added_by)}</b>` : ""}${e.added_at ? `, ${esc(ago(e.added_at))}` : ""}</span></div>`);
   for (const m of e.meals || []) rows.push(`<div class="det"><span class="ico">🍽</span><b>${esc(m)}</b></div>`);
@@ -288,9 +293,18 @@ function bindEntries(root, list) {
   });
   $$(".details", root).forEach((d) => {
     const id = +d.dataset.details;
-    const q = $("[data-iqty]", d), n = $("[data-inote]", d);
-    const mark = () => { inlineDirty = { id, qty: q.value.trim(), note: n.value.trim() }; };
-    [q, n].forEach((inp) => {
+    const q = $("[data-iqty]", d), n = $("[data-inote]", d), pk = $("[data-ipacks]", d);
+    const mark = () => {
+      inlineDirty = { id, note: n.value.trim() };
+      if (pk) inlineDirty.packs = Math.max(1, parseInt(pk.value, 10) || 1); else inlineDirty.qty = q.value.trim();
+    };
+    let stepT = null;
+    $$("[data-step]", d).forEach((btn) => (btn.onclick = () => {
+      pk.value = Math.max(1, (parseInt(pk.value, 10) || 1) + +btn.dataset.step);
+      vibrate(6); mark();
+      clearTimeout(stepT); stepT = setTimeout(flushInline, 600);
+    }));
+    [q || pk, n].forEach((inp) => {
       inp.addEventListener("input", mark);
       inp.addEventListener("change", flushInline);
       inp.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); inp.blur(); } });
@@ -366,6 +380,59 @@ async function addFromInput() {
   keepAssist();
   await load();
   renderAutocomplete();
+  if (r.created && r.created.length) askPacks(r.created);
+}
+
+// ---------- feste Einheit / Packungsgroesse
+function packFields(id, amount, unit, allowNone) {
+  const units = S.pack_units || ["Stück", "g", "kg", "ml", "l"];
+  const cur = unit === null || unit === undefined ? (allowNone ? "" : "Stück") : unit;
+  return `<div class="pack-row">
+    <input type="number" inputmode="decimal" min="0" step="any" id="${id}-amt" value="${amount ?? 1}" ${cur === "" ? "disabled" : ""} aria-label="Packungsgröße">
+    <select id="${id}-unit">${allowNone ? `<option value="" ${cur === "" ? "selected" : ""}>keine feste Einheit</option>` : ""}
+      ${units.map((u) => `<option ${u === cur ? "selected" : ""}>${esc(u)}</option>`).join("")}</select></div>`;
+}
+function bindPackFields(sh, id) {
+  const amt = $(`#${id}-amt`, sh), unit = $(`#${id}-unit`, sh);
+  unit.addEventListener("change", () => {
+    amt.disabled = unit.value === "";
+    if (unit.value === "Stück" || ["Packung", "Dose", "Flasche", "Becher", "Glas", "Bund", "Rolle", "Beutel", "Netz"].includes(unit.value)) amt.value = amt.value || 1;
+  });
+  return () => (unit.value === "" ? { amount: null, unit: null } : { amount: amt.value || 1, unit: unit.value });
+}
+function guessPack(q) {          // "500 g" -> Packung 500 g; "3" -> 3 Stueck
+  const m = (q || "").match(/^(\d+(?:[.,]\d+)?)\s*(g|kg|ml|l)$/i);
+  if (m) return { amount: m[1].replace(",", "."), unit: m[2].toLowerCase(), count: 1 };
+  const n = parseInt(q, 10);
+  return { amount: 1, unit: "Stück", count: n > 0 ? n : 1 };
+}
+function askPacks(queue) {
+  const c = queue[0];
+  if (!c) return;
+  const g = guessPack(c.qty);
+  openSheet(`<h3>Neu: ${esc(c.name)}</h3>
+    <label>Feste Einheit</label>${packFields("n", g.amount, g.unit, false)}
+    <div class="info" style="margin-top:8px">Danach gibst du auf der Liste nur noch die Anzahl an, z. B. 3 × 200 g. Ändern geht später in den Stammdaten (⋯).</div>
+    <label>Anzahl</label>
+    <div class="stepper big"><button data-nstep="-1">−</button><input type="number" inputmode="numeric" min="1" id="n-count" value="${g.count}"><button data-nstep="1">+</button></div>
+    <div class="sheet-actions"><button class="btn-ghost" id="n-skip">Ohne Einheit</button><button class="btn" id="n-save">Speichern</button></div>`,
+  (sh) => {
+    const get = bindPackFields(sh, "n");
+    const cnt = $("#n-count", sh);
+    $$("[data-nstep]", sh).forEach((b) => (b.onclick = () => { cnt.value = Math.max(1, (parseInt(cnt.value, 10) || 1) + +b.dataset.nstep); }));
+    const next = () => { closeSheet(); if (queue.length > 1) setTimeout(() => askPacks(queue.slice(1)), 150); };
+    const save = async () => {
+      const e = shopList().entries.find((x) => x.id === c.entry_id) || {};
+      const p = get();
+      await api({ op: "set_pack", item_id: e.item_id, amount: p.amount, unit: p.unit, entry_id: c.entry_id,
+        packs: Math.max(1, parseInt(cnt.value, 10) || 1) });
+      await load();
+      next();
+    };
+    $("#n-save", sh).onclick = save;
+    $("#n-skip", sh).onclick = next;
+    $$("input", sh).forEach((i) => i.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); save(); } }));
+  });
 }
 $("#add-btn").onclick = () => { addFromInput(); addInput.focus(); };
 addInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); addFromInput(); } });
@@ -444,6 +511,7 @@ async function openItemSheet(itemId) {
     <label>Name</label><input type="text" id="i-name" value="${esc(item.name)}">
     <label>Kategorie</label><select id="i-cat">${S.categories.map((c) => `<option value="${c.id}" ${c.id === item.category ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select>
     <label>Standard-Markt</label><div class="chips" id="i-store">${stores.map((s) => `<button class="chip ${(item.default_store || "") === s ? "on" : ""}" data-s="${esc(s)}">${s || "egal"}</button>`).join("")}</div>
+    <label>Feste Einheit</label>${packFields("i", item.pack_amount_ui, item.pack_unit_ui, true)}
     <label>Rhythmus</label><div class="info">${rhythm}</div>
     <input type="number" id="i-int" min="0" step="1" value="${item.interval_days || ""}" placeholder="eigener Rhythmus in Tagen (optional)" style="margin-top:8px">
     <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="i-pin" ${item.pinned ? "checked" : ""}> Stammartikel (immer in der Schnellauswahl)</label>
@@ -458,7 +526,11 @@ async function openItemSheet(itemId) {
       if (!(await ask("Barcode löschen?", "Beim nächsten Scan fragt die App wieder, was es ist."))) return;
       await api({ op: "delete_barcode", code: x.dataset.ibc }); x.closest(".tag-row").remove(); load();
     }));
+    const getPack = bindPackFields(sh, "i");
     $("#i-save", sh).onclick = async () => {
+      const pk = getPack();
+      if (String(pk.amount) !== String(item.pack_amount_ui ?? null) || pk.unit !== (item.pack_unit_ui ?? null))
+        await api({ op: "set_pack", item_id: item.id, amount: pk.amount, unit: pk.unit });
       await api({ op: "update_item", item_id: item.id, data: { name: $("#i-name").value.trim() || item.name, category: $("#i-cat").value,
         default_store: store || null, interval_days: $("#i-int").value, pinned: $("#i-pin").checked ? 1 : 0 } });
       closeSheet(); load();
@@ -1149,7 +1221,7 @@ function openBarcodeSheet(r, tgt) {
     <input type="text" id="b-name" value="${esc(suggest)}" autocomplete="off" placeholder="z. B. Milch">
     ${cands.length || info ? `<div class="chips" style="margin-top:8px">${[...new Set([...cands, info && info.name].filter(Boolean))].map((c) =>
       `<button class="chip ${c === suggest ? "on" : ""}" data-n="${esc(c)}">${esc(c)}</button>`).join("")}</div>` : ""}
-    <label>Menge pro Packung</label>
+    <label>Packungsgröße (feste Einheit)</label>
     <input type="text" id="b-qty" value="${esc(info && info.qty || "")}" autocomplete="off" placeholder="z. B. 200 g (optional)">
     <label>Kategorie</label><select id="b-cat">${S.categories.map((c) => `<option value="${c.id}" ${c.id === r.category ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select>
     <div class="info" style="margin-top:12px">Tipp: allgemein benennen („Milch“ statt Markenname), dann landen alle Sorten auf demselben Artikel.</div>
@@ -1159,7 +1231,14 @@ function openBarcodeSheet(r, tgt) {
   (sh) => {
     const nameEl = $("#b-name", sh);
     const known = (n) => S.catalog.find((c) => norm(c.name) === norm(n));
-    const syncCat = () => { const k = known(nameEl.value); if (k && k.category) $("#b-cat", sh).value = k.category; };
+    const qEl = $("#b-qty", sh), qDefault = qEl.value;
+    const syncCat = () => {
+      const k = known(nameEl.value);
+      if (k && k.category) $("#b-cat", sh).value = k.category;
+      const fixed = k && k.pack !== null && k.pack !== undefined;
+      qEl.disabled = !!fixed;
+      qEl.value = fixed ? (k.pack || "1 Stück") : qDefault;
+    };
     $$("[data-n]", sh).forEach((b) => (b.onclick = () => { nameEl.value = b.dataset.n; $$("[data-n]", sh).forEach((x) => x.classList.toggle("on", x === b)); syncCat(); }));
     nameEl.addEventListener("input", syncCat);
     syncCat();

@@ -17,6 +17,7 @@ from aiohttp import WSMsgType, web
 from ha import HA
 import geo
 import products
+import qty as qtymod
 from categories import guess_category
 from recipes import fetch_recipe
 from store import DONE_KEEP, Store, is_staple
@@ -454,6 +455,7 @@ class App:
             "dishes": db.dishes(),
             "tags": db.tags(),
             "barcodes": db.barcodes(),
+            "pack_units": qtymod.PACK_UNITS,
             "pending_tag": self.pending_tag if self.pending_tag and time.time() - self.pending_tag["ts"] < 900 else None,
             "tag_learn": max(0, int(self.tag_learn_until - time.time())),
         })
@@ -466,8 +468,10 @@ class App:
         db = self.db
         res = {"ok": True}
         if op == "add":
+            created = []
             r = db.add_text(int(b.get("list_id") or db.shop_list_id()), b.get("text", ""), name,
-                            b.get("source", "app"), b.get("store"))
+                            b.get("source", "app"), b.get("store"), created=created)
+            res["created"] = created
             res["added"] = [eid for eid, new in r if new]
             res["existing"] = [eid for eid, new in r if not new]
         elif op == "add_item":
@@ -494,6 +498,10 @@ class App:
                 v = data["interval_days"]
                 data["interval_days"] = float(v) if v not in (None, "", 0, "0") else None
             db.update_item(int(b["item_id"]), data)
+        elif op == "set_pack":
+            db.set_pack(int(b["item_id"]), b.get("amount"), b.get("unit"))
+            if b.get("entry_id") and b.get("packs"):
+                db.update_entry(int(b["entry_id"]), {"packs": int(b["packs"])})
         elif op == "item_detail":
             res["item"] = db.item_detail(int(b["item_id"]))
         elif op == "delete_item":
@@ -579,10 +587,15 @@ class App:
                                    (b.get("qty") or "").strip(), b.get("image"))
             if b.get("category"):
                 db.update_item(it["id"], {"category": b["category"]})
+            pq = qtymod.parse((b.get("qty") or "").strip())
+            if it["pack_amount"] is None and pq and pq[0] > 0:
+                db.set_pack(it["id"], pq[0], pq[1] or "Stück")
+                it = db.one("SELECT * FROM items WHERE id=?", (it["id"],))
             if b.get("add", True):
                 db.count_scan(b["code"])
                 eid, new = db.add_item(int(b.get("list_id") or db.shop_list_id()), it["name"],
-                                       (b.get("qty") or "").strip() or None, name, "scan", store=b.get("store"))
+                                       None if it["pack_amount"] is not None else (b.get("qty") or "").strip() or None,
+                                       name, "scan", store=b.get("store"))
                 res["added"] = new
         elif op == "delete_barcode":
             db.delete_barcode(b["code"])
@@ -608,7 +621,8 @@ class App:
             db.count_scan(code)
             ex = db.one("SELECT 1 FROM entries e JOIN items i ON i.id=e.item_id WHERE e.list_id=? AND i.name=? AND e.done=0",
                         (list_id, bc["name"]))
-            eid, new = db.add_item(list_id, bc["name"], None if ex else bc["qty"], user, "scan", store=store)
+            fixed = db.one("SELECT pack_amount FROM items WHERE id=?", (bc["item_id"],))["pack_amount"] is not None
+            eid, new = db.add_item(list_id, bc["name"], None if ex or fixed else bc["qty"], user, "scan", store=store)
             return {"known": True, "name": bc["name"], "added": new, "already": not new}
         if not products.valid_code(code):
             return {"known": False, "invalid": True, "code": code}

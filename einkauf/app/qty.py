@@ -94,3 +94,66 @@ def combine(qtys):
         sums[unit] += amount
     parts = [fmt(sums[u], u) for u in order] + raw
     return " + ".join(parts) if parts else None
+
+
+# ---------------------------------------------------------------- feste Packungsgroessen
+# Auswahl in der App: (Anzeige, Einheit fuer parse)
+PACK_UNITS = ["Stück", "g", "kg", "ml", "l", "Packung", "Dose", "Flasche", "Becher", "Glas", "Bund", "Rolle", "Beutel", "Netz"]
+CONTAINERS = {"Dose", "Glas", "Packung", "Pck.", "Päckchen", "Flasche", "Becher", "Bund", "Tüte", "Beutel",
+              "Rolle", "Netz", "Kopf", "Stange"}
+
+
+def pack_from(amount, unit):
+    """(1.5, 'kg') -> (1500.0, 'g'); (1, 'Stück') -> (1.0, ''); ungueltig -> None"""
+    try:
+        a = float(str(amount).replace(",", "."))
+    except (TypeError, ValueError):
+        return None
+    if a <= 0:
+        return None
+    return parse(f"{_fmt_num(a)} {unit or ''}".strip())
+
+
+def pack_label(amount, unit):
+    """Text der Packung: '200 g', '1 l', '10 Stück', '' (1 Stueck), '1 Dose'"""
+    if amount is None:
+        return ""
+    if unit == "":
+        return "" if abs(amount - 1) < 1e-9 else f"{_fmt_num(amount)} Stück"
+    return fmt(amount, unit)
+
+
+def pack_display(packs, amount, unit):
+    """Anzeige auf der Liste: '3 × 200 g', '3 Dosen', '3', None (1 Stueck)"""
+    if not packs:
+        return None
+    if unit == "" and abs(amount - 1) < 1e-9:
+        return None if packs == 1 else str(packs)
+    if unit in CONTAINERS or (unit not in ("g", "ml", "") and abs(amount - 1) < 1e-9):
+        return fmt(packs, unit)
+    return f"{packs} × {pack_label(amount, unit)}"
+
+
+def need_amount(q, amount, unit, recipe):
+    """Wie viel (in Packungs-Basiseinheit) eine Mengenangabe bedeutet.
+    Getippte Zahl ohne Einheit = Anzahl Packungen; Rezept-Zahl bei Stueck-Artikeln = Einzelstuecke."""
+    if not q:
+        return amount
+    p = parse(q)
+    if p is None:
+        return amount
+    a, u = p
+    if u == unit:
+        if u == "" and not recipe:
+            return a * amount
+        if u in CONTAINERS or (u not in ("g", "ml", "") and abs(amount - 1) < 1e-9):
+            return a * amount
+        return a
+    if u == "" or u in CONTAINERS:
+        return a * amount
+    return amount                     # unvergleichbar (z. B. EL bei 200 g) -> eine Packung
+
+
+def packs_for(total, amount):
+    import math
+    return max(1, math.ceil(total / amount - 1e-9))

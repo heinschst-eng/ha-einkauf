@@ -1,3 +1,10 @@
+## 0.8.0
+- Feste Einheit pro Artikel (z. B. Schmand 200 g, Milch 1 l): auf der Liste nur noch die Anzahl, Anzeige „3 × 200 g“
+- Neue Artikel: kleines Fenster für Einheit (Stück, g, kg, ml, l, Packung …) und Anzahl
+- Einheit nur in den Stammdaten änderbar; aufgeklappt gibt es + / − für die Anzahl
+- Rezepte: Mengen werden addiert und auf ganze Packungen aufgerundet (250 g + 100 g → 2 × 200 g)
+- Barcode: Packungsgröße wird als feste Einheit übernommen
+
 ## 0.7.0
 - Zeile zur Seite wischen: Artikel fällt von der Liste, zählt nicht als Kauf (mit Rückgängig)
 - Aufgeklappt: Menge und Notiz direkt bearbeiten, ⋯ öffnet die Stammdaten, Gerichte untereinander, Produktdaten mit Bild

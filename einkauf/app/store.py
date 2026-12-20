@@ -153,6 +153,12 @@ class Store:
         for col, typ in (("url", "TEXT"), ("image", "TEXT"), ("servings", "INTEGER"), ("short", "TEXT")):
             if col not in cols:
                 self.db.execute(f"ALTER TABLE dishes ADD COLUMN {col} {typ}")
+        icols = {r[1] for r in self.db.execute("PRAGMA table_info(items)").fetchall()}
+        if "pack_amount" not in icols:
+            self.db.execute("ALTER TABLE items ADD COLUMN pack_amount REAL")
+            self.db.execute("ALTER TABLE items ADD COLUMN pack_unit TEXT")
+        if "packs" not in {r[1] for r in self.db.execute("PRAGMA table_info(entries)").fetchall()}:
+            self.db.execute("ALTER TABLE entries ADD COLUMN packs INTEGER")
         bcols = {r[1] for r in self.db.execute("PRAGMA table_info(barcodes)").fetchall()}
         if "image" not in bcols:
             self.db.execute("ALTER TABLE barcodes ADD COLUMN image TEXT")
@@ -288,7 +294,7 @@ class Store:
         hits = [n for n in names if n.lower().startswith(w)]
         return hits[0] if len(hits) == 1 else None
 
-    def add_text(self, list_id, text, user=None, source="app", store=None):
+    def add_text(self, list_id, text, user=None, source="app", store=None, created=None):
         """Fuegt einen oder mehrere Artikel hinzu. 'Zahnpasta @dm' ordnet den Markt zu.
         Gibt [(entry_id, neu?)] zurueck."""
         res = []
@@ -300,7 +306,10 @@ class Store:
                 name = name[:m.start()].strip()
             if not name:
                 continue
+            known = self.one("SELECT 1 FROM items WHERE name=? COLLATE NOCASE", (name.strip(),))
             eid, new = self.add_item(list_id, name, qty, user, source, store=st)
+            if created is not None and not known:
+                created.append({"entry_id": eid, "name": name.strip(), "qty": qty})
             if st and not new:
                 self.x("UPDATE entries SET store=? WHERE id=?", (st, eid))
             res.append((eid, new))
@@ -311,13 +320,14 @@ class Store:
         und koennen spaeter wieder abgezogen werden."""
         list_id = list_id or self.shop_list_id()
         it = self.get_or_create_item(name)
+        fixed = it["pack_amount"] is not None
         ex = self.one("SELECT * FROM entries WHERE list_id=? AND item_id=? AND done=0", (list_id, it["id"]))
         if ex:
             parts = self.q("SELECT * FROM entry_parts WHERE entry_id=?", (ex["id"],))
             if part:
                 if not parts:   # bisherigen Eintrag als eigenen Anteil festhalten
                     self.x("INSERT INTO entry_parts(entry_id,src,label,qty) VALUES(?,?,?,?)",
-                           (ex["id"], "manual", None, ex["qty"]))
+                           (ex["id"], "manual", None, str(ex["packs"]) if fixed and ex["packs"] else ex["qty"]))
                 self.x("DELETE FROM entry_parts WHERE entry_id=? AND src=?", (ex["id"], part[0]))
                 self.x("INSERT INTO entry_parts(entry_id,src,label,qty) VALUES(?,?,?,?)", (ex["id"], part[0], part[1], qty))
                 self._recalc(ex["id"])
@@ -326,23 +336,58 @@ class Store:
                     self.x("DELETE FROM entry_parts WHERE entry_id=? AND src='manual'", (ex["id"],))
                     self.x("INSERT INTO entry_parts(entry_id,src,label,qty) VALUES(?,?,?,?)", (ex["id"], "manual", None, qty))
                     self._recalc(ex["id"])
+            elif qty and fixed:
+                self._set_packs(ex["id"], it, qtymod.packs_for(
+                    qtymod.need_amount(qty, it["pack_amount"], it["pack_unit"], False), it["pack_amount"]))
             elif qty and qty != ex["qty"]:
                 self.x("UPDATE entries SET qty=? WHERE id=?", (qty, ex["id"]))
             return ex["id"], False
         store = store or it["default_store"]
         eid = self.x("INSERT INTO entries(list_id,item_id,qty,store,added_by,added_at,source) VALUES(?,?,?,?,?,?,?)",
-                     (list_id, it["id"], qty, store, user, time.time(), source))
+                     (list_id, it["id"], None if fixed else qty, store, user, time.time(), source))
         if part:
             self.x("INSERT INTO entry_parts(entry_id,src,label,qty) VALUES(?,?,?,?)", (eid, part[0], part[1], qty))
+        if fixed:
+            if part:
+                self._recalc(eid)
+            else:
+                self._set_packs(eid, it, qtymod.packs_for(
+                    qtymod.need_amount(qty, it["pack_amount"], it["pack_unit"], False), it["pack_amount"]))
         self.x("DELETE FROM snoozes WHERE item_id=?", (it["id"],))
         return eid, True
 
+    def _set_packs(self, entry_id, it, packs):
+        self.x("UPDATE entries SET packs=?, qty=? WHERE id=?",
+               (packs, qtymod.pack_display(packs, it["pack_amount"], it["pack_unit"]), entry_id))
+
     def _recalc(self, entry_id):
-        e = self.one("SELECT qty_fixed FROM entries WHERE id=?", (entry_id,))
-        if e and e["qty_fixed"]:
+        e = self.one("SELECT e.qty_fixed, i.* FROM entries e JOIN items i ON i.id=e.item_id WHERE e.id=?", (entry_id,))
+        if not e or e["qty_fixed"]:
             return                         # Menge wurde von Hand festgelegt
-        parts = self.q("SELECT qty FROM entry_parts WHERE entry_id=? ORDER BY id", (entry_id,))
+        parts = self.q("SELECT src, qty FROM entry_parts WHERE entry_id=? ORDER BY id", (entry_id,))
+        if e["pack_amount"] is not None:   # erst alles addieren, dann auf ganze Packungen aufrunden
+            total = sum(qtymod.need_amount(p["qty"], e["pack_amount"], e["pack_unit"], p["src"] != "manual") for p in parts)
+            self._set_packs(entry_id, e, qtymod.packs_for(total, e["pack_amount"]) if parts else 1)
+            return
         self.x("UPDATE entries SET qty=? WHERE id=?", (qtymod.combine([p["qty"] for p in parts]), entry_id))
+
+    def set_pack(self, item_id, amount, unit):
+        """Feste Packungsgroesse setzen (amount None = keine) und offene Eintraege umrechnen."""
+        pk = qtymod.pack_from(amount, unit) if amount not in (None, "") else None
+        self.x("UPDATE items SET pack_amount=?, pack_unit=? WHERE id=?",
+               (pk[0] if pk else None, pk[1] if pk else None, item_id))
+        it = self.one("SELECT * FROM items WHERE id=?", (item_id,))
+        for e in self.q("SELECT * FROM entries WHERE item_id=? AND done=0", (item_id,)):
+            if not pk:
+                self.x("UPDATE entries SET packs=NULL WHERE id=?", (e["id"],))
+                continue
+            has_parts = self.one("SELECT 1 FROM entry_parts WHERE entry_id=?", (e["id"],))
+            if has_parts and not e["qty_fixed"]:
+                self._recalc(e["id"])
+            else:
+                q = str(e["packs"]) if e["packs"] else e["qty"]
+                self._set_packs(e["id"], it, qtymod.packs_for(qtymod.need_amount(q, pk[0], pk[1], False), pk[0]))
+        return it
 
     def remove_meal_parts(self, meal_id):
         """Anteile einer Mahlzeit von der Liste nehmen (nur offene Eintraege)."""
@@ -358,7 +403,7 @@ class Store:
                     removed.append(p["name"])
             elif all(r["src"] == "manual" for r in rest):
                 if not p["qty_fixed"]:
-                    self.x("UPDATE entries SET qty=? WHERE id=?", (rest[0]["qty"], p["entry_id"]))
+                    self._recalc(p["entry_id"])
                 self.x("DELETE FROM entry_parts WHERE entry_id=?", (p["entry_id"],))
             else:
                 self._recalc(p["entry_id"])
@@ -392,6 +437,14 @@ class Store:
         e = self.one("SELECT * FROM entries WHERE id=?", (entry_id,))
         if not e:
             return
+        if data.get("packs") is not None:
+            it = self.one("SELECT * FROM items WHERE id=?", (e["item_id"],))
+            if it["pack_amount"] is not None:
+                n = max(1, int(data["packs"]))
+                if n != e["packs"]:
+                    self._set_packs(entry_id, it, n)
+                    self.x("UPDATE entries SET qty_fixed=1 WHERE id=?", (entry_id,))
+                data = {k: v for k, v in data.items() if k not in ("qty", "packs")}
         if "qty" in data and (data["qty"] or None) != e["qty"]:
             self.x("UPDATE entries SET qty_fixed=1 WHERE id=?", (entry_id,))   # Menge bleibt, Zuordnung auch
         for k in ("qty", "note", "store"):
@@ -785,6 +838,16 @@ class Store:
                (code, it["id"], product, brand, qty or None, image, time.time()))
         return it
 
+    @staticmethod
+    def pack_form(it):
+        """Packung fuer das Formular: {'pack_amount_ui': 200, 'pack_unit_ui': 'g'} (kg/l bei grossen Mengen)"""
+        a, u = it["pack_amount"], it["pack_unit"]
+        if a is None:
+            return {"pack_amount_ui": None, "pack_unit_ui": None}
+        if u in ("g", "ml") and a >= 1000 and a % 100 == 0:
+            return {"pack_amount_ui": a / 1000, "pack_unit_ui": "kg" if u == "g" else "l"}
+        return {"pack_amount_ui": a, "pack_unit_ui": u or "Stück"}
+
     def products_for(self, item_ids):
         if not item_ids:
             return {}
@@ -826,6 +889,7 @@ class Store:
     def entries(self, list_id):
         rows = self.q("""SELECT e.id, e.item_id, e.qty, e.note, e.store, e.done, e.done_by, e.done_at,
                                 e.added_by, e.source, e.qty_fixed, i.name, i.category, i.default_store,
+                                e.packs, i.pack_amount, i.pack_unit,
                                 (SELECT MAX(ts) FROM purchases pu WHERE pu.item_id=e.item_id
                                   AND (e.purchase_id IS NULL OR pu.id<>e.purchase_id)) AS last_ts,
                                 (SELECT pu.store || char(31) || COALESCE(pu.user,'') FROM purchases pu WHERE pu.item_id=e.item_id
@@ -847,6 +911,9 @@ class Store:
         prods = self.products_for({r["item_id"] for r in rows if not r["done"]})
         for r in rows:
             r["products"] = prods.get(r["item_id"], [])
+            r["pack"] = qtymod.pack_label(r["pack_amount"], r["pack_unit"]) if r["pack_amount"] is not None else None
+            if r["pack"] is not None and not r["packs"]:
+                r["packs"] = 1
         return rows
 
     def open_summary(self):
@@ -860,7 +927,8 @@ class Store:
 
     def catalog(self):
         return [{"id": i["id"], "name": i["name"], "category": i["category"], "default_store": i["default_store"],
-                 "interval_days": i["interval_days"], "pinned": i["pinned"]}
+                 "interval_days": i["interval_days"], "pinned": i["pinned"],
+                 "pack": qtymod.pack_label(i["pack_amount"], i["pack_unit"]) if i["pack_amount"] is not None else None}
                 for i in self.q("SELECT * FROM items ORDER BY name COLLATE NOCASE")]
 
     def item_detail(self, item_id):
@@ -870,6 +938,7 @@ class Store:
         interval, last, n = self.rhythm(item_id, it["interval_days"])
         it.update({"learned_interval": round(interval, 1) if interval and n >= MIN_PURCHASES else None,
                    "last_purchase": last, "purchases": n})
+        it.update(self.pack_form(it))
         it["barcodes"] = self.q("SELECT code, product, brand, qty FROM barcodes WHERE item_id=? ORDER BY scans DESC",
                                 (item_id,))
         return it
