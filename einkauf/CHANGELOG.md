@@ -1,3 +1,6 @@
+## 0.8.1
+- Aufgeklappt: Notiz in eigener Zeile unter der Menge
+
 ## 0.8.0
 - Feste Einheit pro Artikel (z. B. Schmand 200 g, Milch 1 l): auf der Liste nur noch die Anzahl, Anzeige „3 × 200 g“
 - Neue Artikel: kleines Fenster für Einheit (Stück, g, kg, ml, l, Packung …) und Anzahl

@@ -362,3 +362,7 @@ a.small { color: var(--accent); display: inline-block; margin-top: 8px; text-dec
 .pack-lbl { color: var(--muted); font-size: 14px; white-space: nowrap; flex: none; }
 #sheet input:disabled { opacity: .55; }
 #sheet .stepper input[type=number] { width: 60px; height: 46px; border: 0; background: transparent; padding: 0; text-align: center; }
+/* Notiz in eigener Zeile */
+.inline-edit { flex-wrap: wrap; }
+.inline-edit input[data-inote] { flex: 1 1 100%; }
+.inline-edit input[data-iqty] { flex: 0 0 45%; }
