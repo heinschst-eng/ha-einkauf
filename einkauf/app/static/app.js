@@ -595,8 +595,14 @@ async function openItemSheet(itemId) {
       const pk = getPack();
       if (String(pk.amount) !== String(item.pack_amount_ui ?? null) || pk.unit !== (item.pack_unit_ui ?? null))
         await api({ op: "set_pack", item_id: item.id, amount: pk.amount, unit: pk.unit });
-      await api({ op: "update_item", item_id: item.id, data: { name: $("#i-name").value.trim() || item.name, category: $("#i-cat").value,
+      const r = await api({ op: "update_item", item_id: item.id, data: { name: $("#i-name").value.trim() || item.name, category: $("#i-cat").value,
         default_store: store || null, interval_days: $("#i-int").value, pinned: $("#i-pin").checked ? 1 : 0 } });
+      if (r.conflict) {
+        if (!(await dialog({ title: `„${r.conflict}“ gibt es schon`, ok: "Zusammenführen",
+          text: `Beide Artikel zu „${r.conflict}“ zusammenführen? Einträge auf der Liste, Käufe, Barcodes und Tags von „${item.name}“ wandern mit.` }))) return;
+        await api({ op: "merge_item", item_id: item.id, into_id: r.conflict_id });
+        toast(`${item.name} → ${r.conflict}`);
+      }
       closeSheet(); load();
     };
     $("#i-del", sh).onclick = async () => {

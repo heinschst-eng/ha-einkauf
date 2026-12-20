@@ -135,6 +135,12 @@ def is_staple(line: str):
     return bool(name) and name.lower() in STAPLES
 
 
+class NameTaken(Exception):
+    def __init__(self, name, item_id):
+        super().__init__(name)
+        self.name, self.item_id = name, item_id
+
+
 class Store:
     def __init__(self, path, stores, zones=None):
         self.db = sqlite3.connect(path, check_same_thread=False)
@@ -274,8 +280,60 @@ class Store:
             del sets["category"]
         if not sets:
             return
+        if "name" in sets:
+            sets["name"] = (sets["name"] or "").strip()
+            other = self.one("SELECT id, name FROM items WHERE name=? COLLATE NOCASE AND id<>?", (sets["name"], item_id))
+            if other:
+                raise NameTaken(other["name"], other["id"])
         cols = ",".join(f"{k}=?" for k in sets)
         self.x(f"UPDATE items SET {cols} WHERE id=?", (*sets.values(), item_id))
+
+    def merge_items(self, src_id, dst_id):
+        """Artikel src in dst aufgehen lassen: Eintraege, Kaeufe, Codes wandern mit, src verschwindet."""
+        if src_id == dst_id:
+            return
+        src = self.one("SELECT * FROM items WHERE id=?", (src_id,))
+        dst = self.one("SELECT * FROM items WHERE id=?", (dst_id,))
+        if not src or not dst:
+            return
+        fill = {k: src[k] for k in ("category", "default_store", "interval_days", "pack_amount", "pack_unit")
+                if dst[k] is None and src[k] is not None}
+        if dst["pack_amount"] is not None:
+            fill.pop("pack_unit", None)
+        if fill:
+            self.x(f"UPDATE items SET {','.join(k + '=?' for k in fill)} WHERE id=?", (*fill.values(), dst_id))
+        if src["pinned"] and not dst["pinned"]:
+            self.x("UPDATE items SET pinned=1 WHERE id=?", (dst_id,))
+        for e in self.q("SELECT * FROM entries WHERE item_id=? AND done=0", (src_id,)):
+            t = self.one("SELECT * FROM entries WHERE item_id=? AND list_id=? AND done=0", (dst_id, e["list_id"]))
+            if not t:
+                self.x("UPDATE entries SET item_id=? WHERE id=?", (dst_id, e["id"]))
+                continue
+            # beide offen auf derselben Liste: Mengen-Anteile zusammenlegen
+            for ent in (t, e):
+                if not self.one("SELECT 1 FROM entry_parts WHERE entry_id=?", (ent["id"],)) and (ent["qty"] or ent["packs"]):
+                    self.x("INSERT INTO entry_parts(entry_id,src,label,qty) VALUES(?,?,?,?)",
+                           (ent["id"], f"manual" if ent is t else f"merge:{e['id']}", None,
+                            str(ent["packs"]) if ent["packs"] else ent["qty"]))
+            self.x("UPDATE entry_parts SET entry_id=? WHERE entry_id=?", (t["id"], e["id"]))
+            if e["note"] and not t["note"]:
+                self.x("UPDATE entries SET note=? WHERE id=?", (e["note"], t["id"]))
+            self.x("DELETE FROM entries WHERE id=?", (e["id"],))
+            self._recalc(t["id"])
+        self.x("UPDATE entries SET item_id=? WHERE item_id=?", (dst_id, src_id))
+        for t in ("purchases", "barcodes", "tags"):
+            self.x(f"UPDATE {t} SET item_id=? WHERE item_id=?", (dst_id, src_id))
+        self.x("DELETE FROM snoozes WHERE item_id=?", (src_id,))
+        self.x("DELETE FROM items WHERE id=?", (src_id,))
+        dst = self.one("SELECT * FROM items WHERE id=?", (dst_id,))
+        if dst["pack_amount"] is not None:   # offene Eintraege auf feste Einheit bringen
+            self.set_pack(dst_id, *self._pack_args(dst))
+        return dst
+
+    @staticmethod
+    def _pack_args(it):
+        f = Store.pack_form(it)
+        return f["pack_amount_ui"], f["pack_unit_ui"]
 
     def delete_item(self, item_id):
         for t in ("entries", "purchases", "snoozes", "tags", "barcodes"):

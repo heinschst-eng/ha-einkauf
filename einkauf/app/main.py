@@ -20,7 +20,7 @@ import products
 import qty as qtymod
 from categories import guess_category
 from recipes import fetch_recipe
-from store import DONE_KEEP, Store, is_staple
+from store import DONE_KEEP, NameTaken, Store, is_staple
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("einkauf")
@@ -512,7 +512,12 @@ class App:
             if "interval_days" in data:
                 v = data["interval_days"]
                 data["interval_days"] = float(v) if v not in (None, "", 0, "0") else None
-            db.update_item(int(b["item_id"]), data)
+            try:
+                db.update_item(int(b["item_id"]), data)
+            except NameTaken as e:
+                return web.json_response({"ok": False, "conflict": e.name, "conflict_id": e.item_id})
+        elif op == "merge_item":
+            db.merge_items(int(b["item_id"]), int(b["into_id"]))
         elif op == "set_pack":
             db.set_pack(int(b["item_id"]), b.get("amount"), b.get("unit"))
             if b.get("entry_id") and b.get("packs"):

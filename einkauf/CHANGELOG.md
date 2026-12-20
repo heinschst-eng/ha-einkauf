@@ -1,3 +1,6 @@
+## 0.10.4
+- Stammdaten: Umbenennen auf einen schon vorhandenen Namen führte zu Fehler 500 – jetzt Rückfrage und Zusammenführen beider Artikel
+
 ## 0.10.3
 - Rezepte: gleicher Artikel mehrfach im Rezept wird zusammengerechnet; Angaben wie „2 EL“ bei fester Einheit zählen nur, wenn sonst keine Menge da ist
 
