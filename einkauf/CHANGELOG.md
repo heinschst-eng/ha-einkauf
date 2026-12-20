@@ -1,3 +1,6 @@
+## 0.4.4
+- Erklärung zu „Personen“ in der Konfiguration
+
 ## 0.4.3
 - Veraltete Optionen „Märkte“ und „Einkaufszonen“ entfernt (werden in der App verwaltet)
 

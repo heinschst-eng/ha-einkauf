@@ -15,7 +15,7 @@ configuration:
     description: Meldet nicht gekaufte Artikel.
   persons:
     name: Personen (optional)
-    description: Nur nötig, wenn der Benachrichtigungsdienst nicht automatisch erkannt wird.
+    description: Normalerweise leer lassen. Die App erkennt Personen am HA-Login und schickt Pushs an das Handy, das der Person als Ortungsgerät zugeordnet ist. Nur eintragen, wenn das nicht passt – person z. B. person.anna, notify z. B. mobile_app_annas_handy.
   open_path:
     name: Link für Benachrichtigungen (optional)
-    description: Leer lassen – wird automatisch ermittelt.
+    description: Leer lassen – der Link zur Liste wird automatisch ermittelt.
