@@ -1,3 +1,6 @@
+## 0.10.7
+- Aufgeklappte Zeile: Tipp auf ein Gericht öffnet direkt dessen Zutaten zum Bearbeiten
+
 ## 0.10.6
 - Zurücktaste: schließt nacheinander Rückfrage, Fenster (z. B. Stammdaten), aufgeklappte Zeile und führt von Woche/Projekte/Mehr zurück zur Liste – erst dann schließt die App
 

@@ -389,3 +389,7 @@ a.small { color: var(--accent); display: inline-block; margin-top: 8px; text-dec
 .mealmark { display: inline-flex; align-items: center; gap: 2px; margin-left: 8px; font-size: 13px; padding: 2px 7px; border-radius: 999px;
   background: color-mix(in srgb, #ff9800 22%, transparent); color: #ffb74d; vertical-align: 2px; }
 .mealmark b { font-size: 12px; }
+
+.det-link { width: 100%; text-align: left; background: transparent; border: 0; padding: 5px 0; cursor: pointer; font: inherit; }
+.det-link b { color: var(--accent); }
+.det-link .go { margin-left: auto; color: var(--accent); padding-right: 4px; }

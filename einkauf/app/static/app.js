@@ -220,7 +220,11 @@ function entryDetails(e, list) {
         : `<input type="text" data-iqty value="${esc(e.qty || "")}" placeholder="Menge" enterkeyhint="done" aria-label="Menge">`}
       <input type="text" data-inote value="${esc(e.note || "")}" placeholder="Notiz" enterkeyhint="done" aria-label="Notiz"></div>`);
   if (e.added_by || e.added_at) rows.push(`<div class="det"><span class="ico">👤</span><span>Angelegt${e.added_by ? ` von <b>${esc(e.added_by)}</b>` : ""}${e.added_at ? `, ${esc(ago(e.added_at))}` : ""}</span></div>`);
-  for (const m of e.meals || []) rows.push(`<div class="det"><span class="ico">🍽</span><b>${esc(m)}</b></div>`);
+  (e.meals || []).forEach((m, i) => {
+    const dish = (e.meal_dishes || [])[i];
+    rows.push(dish ? `<button class="det det-link" data-dish="${esc(dish)}"><span class="ico">🍽</span><b>${esc(m)}</b><span class="go">›</span></button>`
+      : `<div class="det"><span class="ico">🍽</span><b>${esc(m)}</b></div>`);
+  });
   rows.push(`<div class="det"><span class="ico">🕒</span><span>${e.last_ts
     ? `Zuletzt gekauft ${esc(ago(e.last_ts))}${e.last_store ? ` bei ${esc(e.last_store)}` : ""}${e.last_by ? ` (${esc(e.last_by)})` : ""}${e.buys > 1 ? ` · ${e.buys}× insgesamt` : ""}`
     : "Noch nie gekauft"}</span></div>`);
@@ -347,6 +351,7 @@ function bindEntries(root, list) {
       inp.addEventListener("blur", () => setTimeout(() => { if (!editingInline() && pendingRender) { pendingRender = false; render(); } }, 50));
     });
   });
+  $$("[data-dish]", root).forEach((b) => (b.onclick = async () => { await flushInline(); openEntry = null; render(); openDishSheet(null, b.dataset.dish); }));
   $$("[data-itemsheet]", root).forEach((b) => (b.onclick = async () => { await flushInline(); openEntry = null; openItemSheet(+b.dataset.itemsheet); }));
   $$("[data-move]", root).forEach((b) => (b.onclick = async () => {
     const [id, st] = b.dataset.move.split("|");

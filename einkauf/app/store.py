@@ -962,18 +962,20 @@ class Store:
                                   AND (e.purchase_id IS NULL OR pu.id<>e.purchase_id) ORDER BY ts DESC LIMIT 1) AS last_info,
                                 (SELECT COUNT(*) FROM purchases pu WHERE pu.item_id=e.item_id) AS buys,
                                 e.added_at,
-                                (SELECT GROUP_CONCAT(COALESCE(d.short, m.title, p.label), char(31)) FROM entry_parts p
+                                (SELECT GROUP_CONCAT(COALESCE(d.short, m.title, p.label) || char(30) || COALESCE(d.name, ''), char(31)) FROM entry_parts p
                                  LEFT JOIN meals m ON p.src = 'meal:' || m.id LEFT JOIN dishes d ON d.id = m.dish_id
                                  WHERE p.entry_id=e.id AND p.src LIKE 'meal:%') AS meals
                          FROM entries e JOIN items i ON i.id=e.item_id WHERE e.list_id=?""", (list_id,))
         for r in rows:
             li = (r.pop("last_info") or "").split("\x1f")
             r["last_store"], r["last_by"] = (li[0] or None, li[1] or None) if len(li) == 2 else (None, None)
-            seen = []
+            seen, dishes = [], []
             for x in (r["meals"] or "").split("\x1f"):
-                if x and x not in seen:
-                    seen.append(x)
-            r["meals"] = seen
+                label, _, dish = x.partition("\x1e")
+                if label and label not in seen:
+                    seen.append(label)
+                    dishes.append(dish or None)
+            r["meals"], r["meal_dishes"] = seen, dishes
         prods = self.products_for({r["item_id"] for r in rows if not r["done"]})
         for r in rows:
             r["products"] = prods.get(r["item_id"], [])
