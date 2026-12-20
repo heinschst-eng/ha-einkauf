@@ -150,7 +150,12 @@ function ensureCatalogDatalist() {
 }
 
 // ---------- Liste
-const openEntries = new Set();   // ausgeklappte Zeilen
+let openEntry = null;            // hoechstens eine ausgeklappte Zeile
+function collapseEntry() {           // ohne Neuaufbau, damit der eigentliche Tipp nicht verloren geht
+  if (openEntry === null) return;
+  openEntry = null;
+  $$(".entry-wrap.open").forEach((w) => { w.classList.remove("open"); const d = $(".details", w); if (d) d.remove(); });
+}
 
 function entryDetails(e, list) {
   const rows = [];
@@ -176,13 +181,13 @@ function entryRow(e, opts = {}, list = null) {
   if (e.meals && !e.done) meta.push(`<span class="for">🍽 ${esc(e.meals)}</span>`);
   if (e.note && !e.done) meta.push(esc(e.note));
   if (e.done && e.done_at) meta.push(`${esc(ago(e.done_at))}${e.done_by ? " · " + esc(e.done_by) : ""}`);
-  const open = !e.done && openEntries.has(e.id);
+  const open = !e.done && openEntry === e.id;
   return `<div class="entry-wrap ${open ? "open" : ""}"><div class="entry ${e.done ? "done" : ""}" data-id="${e.id}">
     <span class="dot" style="background:${catColor(e.category)}"></span>
     <button class="box" data-box="${e.id}" aria-label="${e.done ? "Wieder auf die Liste" : "Abhaken"}">${e.done ? "✓" : ""}</button>
     <div class="main"><div class="name">${esc(e.name)}${e.qty ? `<span class="qty">${esc(e.qty)}</span>` : ""}</div>
       ${meta.length ? `<div class="meta">${meta.join(" · ")}</div>` : ""}</div>
-    ${e.done ? "" : `<span class="chev">${open ? "▾" : "▸"}</span>`}
+    ${e.done ? "" : `<button class="edit" data-edit="${e.id}" aria-label="Bearbeiten">⋯</button>`}
   </div>${open && list ? entryDetails(e, list) : ""}</div>`;
 }
 
@@ -193,11 +198,12 @@ function bindEntries(root, list) {
       const id = +el.dataset.id;
       const e = find(id);
       if (!e) return;
+      if (ev.target.closest(".edit")) { openEntry = null; return openEntrySheet(e, list); }
       if (ev.target.closest(".box")) {           // nur der Kreis hakt ab
         vibrate();
         if (e.done) { await api({ op: "readd", id }); toast(`${e.name} wieder auf der Liste`); load(); return; }
         el.classList.add("done", "leaving");
-        openEntries.delete(id);
+        openEntry = null;
         const store = list.kind === "shop" && storeTab !== "Alle" ? storeTab : null;
         await api({ op: "check", id, store });
         toast(`${e.name} erledigt`, async () => { await api({ op: "uncheck", id }); load(); });
@@ -205,22 +211,22 @@ function bindEntries(root, list) {
         return;
       }
       if (e.done) { await api({ op: "readd", id }); toast(`${e.name} wieder auf der Liste`); load(); return; }
-      openEntries.has(id) ? openEntries.delete(id) : openEntries.add(id);   // Zeile: Details auf/zu
+      openEntry = openEntry === id ? null : id;   // Zeile: Details auf/zu, andere klappen zu
       render();
     };
   });
   $$("[data-move]", root).forEach((b) => (b.onclick = async () => {
     const [id, st] = b.dataset.move.split("|");
     await api({ op: "update_entry", id: +id, data: { store: st } });
-    openEntries.delete(+id);
+    openEntry = null;
     toast(`${find(+id).name} → ${st}`);
     load();
   }));
-  $$("[data-editentry]", root).forEach((b) => (b.onclick = () => openEntrySheet(find(+b.dataset.editentry), list)));
+  $$("[data-editentry]", root).forEach((b) => (b.onclick = () => { openEntry = null; openEntrySheet(find(+b.dataset.editentry), list); }));
   $$("[data-delentry]", root).forEach((b) => (b.onclick = async () => {
     const e = find(+b.dataset.delentry);
     await api({ op: "delete_entry", id: e.id });
-    openEntries.delete(e.id);
+    openEntry = null;
     toast(`${e.name} entfernt`, async () => { await api({ op: "add_item", name: e.name, qty: e.qty }); load(); });
     load();
   }));
@@ -1076,6 +1082,13 @@ $$("#tabbar button").forEach((b) => (b.onclick = () => {
   window.scrollTo(0, 0);
   render();
 }));
+
+document.addEventListener("pointerdown", (e) => {
+  if (openEntry === null) return;
+  if (e.target.closest(".entry-wrap.open") || e.target.closest(".entry") || e.target.closest("#sheet")
+      || e.target.closest(".dlg-wrap") || e.target.closest("#toast")) return;   // andere Zeile: deren Klick regelt das
+  collapseEntry();
+}, true);
 
 // Farben des aktiven Home-Assistant-Designs uebernehmen (Ingress laeuft im gleichen Ursprung)
 const HA_VARS = { "--accent": "--primary-color", "--bg": "--primary-background-color", "--card": "--card-background-color",

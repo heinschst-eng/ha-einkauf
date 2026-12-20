@@ -1,3 +1,7 @@
+## 0.5.1
+- ⋯ am Zeilenende öffnet wieder „Bearbeiten“
+- Nur eine Zeile aufgeklappt; klappt bei jeder anderen Aktion wieder zu
+
 ## 0.5.0
 - Abhaken nur über den Kreis; Zeile antippen klappt Details auf (angelegt von, Rezepte, zuletzt gekauft, „nicht da? ab zu …“)
 - Schnell zurückgenommene Häkchen (unter 5 s) zählen nicht als Kauf
