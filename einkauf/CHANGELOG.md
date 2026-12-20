@@ -1,0 +1,62 @@
+## 0.4.1
+- Automatische Sicherung nach /share/einkauf (alle 6 Std.), Übernahme bei Neuinstallation
+- Allgemeine Startwerte; als App-Quelle über GitHub installierbar
+
+## 0.4.0
+- Kurznamen für Rezepte (Liste und Wochenplan), im Rezept änderbar
+- Rezeptzuordnung bleibt auch nach Mengenänderung erhalten
+- Letzte 50 erledigte Artikel unten durchgestrichen, antippen = wieder drauf
+- Mehrere Gerichte pro Tag + Extras (Desserts etc.), per Ziehen auf Tage verteilbar
+- Herkunfts-Kennzeichen (Essen, Sprache …) in der Liste ausgeblendet
+- Rezepte bearbeiten: Name, Kurzname, Link, Zutaten und Mengen; Einkaufsliste wird nachgezogen
+
+## 0.3.1
+- Eigene Rückfragen im App-Design statt Browser-Fenster
+
+## 0.3.0
+- Mengen gleicher Zutaten werden addiert (500 g + 500 g = 1 kg)
+- Herkunft je Artikel („für Lasagne, Bolognese“)
+- Gericht löschen/ersetzen nimmt seine Zutaten wieder von der Liste; Verschieben behält sie
+- Hinweis bei ähnlichen Namen (Zwiebeln/Zwiebel) mit Zusammenlegen
+
+## 0.2.2
+- Liste zeigt nur Märkte mit offenen Artikeln (+ Markt vor Ort), weitere über „+N“
+- Kurzschreibweise „Zahnpasta @dm“; im Markt-Reiter Eingetipptes landet bei diesem Markt
+
+## 0.2.1
+- Markt-Suche findet Läden (Name + Ort) statt nur Orte; Rückfall auf Adresssuche
+
+## 0.2.0
+- Märkte direkt in der App verwalten (Mehr → Märkte): hinzufügen, umbenennen, sortieren, löschen
+- Ort per Suche oder aktuellem Standort, Zone für das Popup wird automatisch angelegt
+- Popup zählt nur die Märkte am jeweiligen Ort
+
+## 0.1.7
+- Tipp auf den Wochentag klappt die Zutaten auf/zu
+
+## 0.1.6
+- Wochenplan kompakt: Zutaten eingeklappt, leere Tage schmaler
+
+## 0.1.5
+- Wochenplan: eigene Vorschlagsliste mit Bild, Zutaten, zuletzt gegessen
+- Geteilte Chefkoch-Texte werden als Link erkannt
+- Lange Gerichtsnamen umbrechen; Gerichte vergessen (X)
+
+## 0.1.4
+- Wochenplan zeigt immer die aktuelle Woche
+
+## 0.1.3
+- Wochenplan: Gerichte per Drag & Drop verschieben/tauschen
+- Rezept-Import per Link (Chefkoch u. a., schema.org)
+- Zutaten an-/abwählen, Grundvorrat standardmäßig abgewählt
+- Vorschläge: länger nicht gegessene Gerichte, Chefkoch-Suche
+
+## 0.1.2
+- Seitenleisten-Eintrag auch für Nicht-Admins
+
+## 0.1.1
+- Verbindung zu Home Assistant (Token aus s6-Umgebung)
+- Zeitzone von Home Assistant übernehmen
+
+## 0.1.0
+- Erste Version

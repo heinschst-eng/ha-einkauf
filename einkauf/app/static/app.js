@@ -1,0 +1,1035 @@
+/* Einkaufsliste – Oberflaeche */
+"use strict";
+
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const vibrate = (ms = 12) => { try { navigator.vibrate && navigator.vibrate(ms); } catch (e) {} };
+
+let S = null;                 // Zustand vom Server
+let view = "list";
+let storeTab = null;          // "Alle" oder Marktname
+let showDone = false;
+let weekOffset = 0;
+let projectId = null;
+let assistOpen = false;
+let assistTimer = null;
+const weekEdit = {};          // "n:<tag>" / "m:<id>" -> Bearbeitungszustand
+
+const SRC = { nfc: "NFC", alexa: "Sprache", ha: "HA", geraet: "Gerät", essen: "Essen", vorschlag: "Vorschlag" };
+const DAYS = ["So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"];
+const DAYS_LONG = ["Sonntag", "Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag"];
+
+// ---------------------------------------------------------------- Server
+async function api(body) {
+  const r = await fetch("api/do", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (!r.ok) { toast("Fehler: " + (await r.text())); throw new Error(r.status); }
+  return r.json();
+}
+let loading = null, again = false;
+async function load() {
+  if (loading) { again = true; return loading; }
+  loading = (async () => {
+    const r = await fetch(`api/state?week=${weekOffset}`, { cache: "no-store" });
+    S = await r.json();
+    render();
+  })();
+  try { await loading; } finally { loading = null; if (again) { again = false; load(); } }
+}
+let reloadT = null;
+const reloadSoon = () => { clearTimeout(reloadT); reloadT = setTimeout(load, 120); };
+
+function connectWs() {
+  const u = new URL("ws", location.href);
+  u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
+  let ws;
+  try { ws = new WebSocket(u); } catch (e) { setTimeout(connectWs, 5000); return; }
+  ws.onmessage = reloadSoon;
+  ws.onopen = reloadSoon;
+  ws.onclose = () => setTimeout(connectWs, 3000);
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
+
+// ---------------------------------------------------------------- Helpers
+const catColor = (id) => (S.categories.find((c) => c.id === id) || {}).color || "#999";
+const catName = (id) => (S.categories.find((c) => c.id === id) || {}).name || "Sonstiges";
+const shopList = () => S.lists.find((l) => l.id === S.shop_list_id);
+const storeOf = (e) => (S.stores.includes(e.store) ? e.store : S.stores[0]);
+const openItemIds = () => new Set(shopList().entries.filter((e) => !e.done).map((e) => e.item_id));
+
+let toastT = null;
+function toast(text, undo) {
+  const t = $("#toast");
+  t.innerHTML = `<span>${esc(text)}</span>` + (undo ? `<button>Rückgängig</button>` : "");
+  t.hidden = false;
+  if (undo) $("button", t).onclick = () => { t.hidden = true; undo(); };
+  clearTimeout(toastT);
+  toastT = setTimeout(() => (t.hidden = true), undo ? 5000 : 2600);
+}
+
+function openSheet(html, onMount) {
+  $("#toast").hidden = true;
+  $("#sheet").innerHTML = html;
+  $("#sheet").hidden = false;
+  $("#sheet-backdrop").hidden = false;
+  onMount && onMount($("#sheet"));
+}
+function closeSheet() { $("#sheet").hidden = true; $("#sheet-backdrop").hidden = true; }
+
+// Eigene Rueckfragen statt Browser-Fenster: ask() -> true/false, askText() -> Text oder null
+function dialog({ title, text, input, ok = "OK", danger = false }) {
+  return new Promise((resolve) => {
+    const wrap = document.createElement("div");
+    wrap.className = "dlg-wrap";
+    wrap.innerHTML = `<div class="dlg" role="dialog" aria-modal="true">
+      ${title ? `<h3>${esc(title)}</h3>` : ""}${text ? `<p>${esc(text)}</p>` : ""}
+      ${input !== undefined ? `<input type="text" class="dlg-input" value="${esc(input)}">` : ""}
+      <div class="dlg-actions"><button class="btn-ghost" data-r="0">Abbrechen</button>
+      <button class="btn ${danger ? "danger" : ""}" data-r="1">${esc(ok)}</button></div></div>`;
+    document.body.appendChild(wrap);
+    const inp = $(".dlg-input", wrap);
+    const done = (r) => { wrap.remove(); resolve(input !== undefined ? (r ? inp.value.trim() || null : null) : r); };
+    $$("[data-r]", wrap).forEach((b) => (b.onclick = () => done(b.dataset.r === "1")));
+    wrap.addEventListener("click", (e) => { if (e.target === wrap) done(false); });
+    if (inp) { inp.focus(); inp.select(); inp.addEventListener("keydown", (e) => { if (e.key === "Enter") done(true); if (e.key === "Escape") done(false); }); }
+    else $("[data-r='1']", wrap).focus();
+  });
+}
+const ask = (title, text, ok = "Löschen") => dialog({ title, text, ok, danger: true });
+const askText = (title, value) => dialog({ title, input: value || "", ok: "Speichern" });
+$("#sheet-backdrop").onclick = closeSheet;
+
+function fmtAgo(d) { return d <= 0 ? "heute" : d <= 1 ? "vor 1 Tag" : `vor ${Math.round(d)} Tagen`; }
+function fmtEvery(d) { return d <= 1 ? "jeden Tag" : `alle ${Math.round(d)} Tage`; }
+
+// ---------------------------------------------------------------- Render
+function render() {
+  if (!S) return;
+  if (storeTab === null) storeTab = S.me.in_zone ? S.stores[0] : "Alle";
+  renderStatus();
+  renderPending();
+  if (view === "list") { renderShop(); renderAssist(); }
+  if (view === "week") renderWeek();
+  if (view === "projects") renderProjects();
+  if (view === "more") renderMore();
+}
+
+function renderStatus() {
+  const p = [];
+  if (S.me.in_zone) p.push(`<span class="pill live">Einkaufsmodus</span>`);
+  for (const o of S.others) if (o.in_zone) p.push(`<span class="pill live">${esc(o.name)} kauft ein</span>`);
+  if (!S.ha) p.push(`<span class="pill off">ohne HA</span>`);
+  $("#status").innerHTML = p.join("");
+  $("#title").textContent = { list: "Einkauf", week: "Woche", projects: "Projekte", more: "Mehr" }[view];
+}
+
+function renderPending() {
+  const pt = S.pending_tag;
+  const box = $("#pending");
+  if (!pt) { box.innerHTML = ""; return; }
+  if ($("#pending-input") && document.activeElement === $("#pending-input")) return;
+  box.innerHTML = `<div class="banner"><b>Neuer Tag erkannt</b> – welcher Artikel soll beim Scannen auf die Liste?
+    <input id="pending-input" list="catalog-list" placeholder="z. B. Klopapier">
+    <div class="row-actions"><button class="btn" id="pending-ok">Zuordnen</button>
+    <button class="btn-ghost" id="pending-no">Verwerfen</button></div></div>`;
+  $("#pending-ok").onclick = async () => {
+    const v = $("#pending-input").value.trim();
+    if (!v) return;
+    await api({ op: "assign_tag", tag_id: pt.tag_id, item: v });
+    toast(`Tag zugeordnet: ${v}`);
+    load();
+  };
+  $("#pending-no").onclick = async () => { await api({ op: "dismiss_pending_tag" }); load(); };
+  ensureCatalogDatalist();
+}
+
+function ensureCatalogDatalist() {
+  let dl = $("#catalog-list");
+  if (!dl) { dl = document.createElement("datalist"); dl.id = "catalog-list"; document.body.appendChild(dl); }
+  dl.innerHTML = S.catalog.map((c) => `<option value="${esc(c.name)}">`).join("");
+}
+
+// ---------- Liste
+function entryRow(e, opts = {}) {
+  const meta = [];
+  if (e.meals && !e.done) meta.push(`<span class="for">🍽 ${esc(e.meals)}</span>`);
+  if (e.note) meta.push(esc(e.note));
+  if (e.done && e.done_at) meta.push(`${esc(ago(e.done_at))}${e.done_by ? " · " + esc(e.done_by) : ""}`);
+  return `<div class="entry ${e.done ? "done" : ""}" data-id="${e.id}">
+    <span class="dot" style="background:${catColor(e.category)}"></span>
+    <span class="box">${e.done ? "✓" : ""}</span>
+    <div class="main"><div class="name">${esc(e.name)}${e.qty ? `<span class="qty">${esc(e.qty)}</span>` : ""}</div>
+      ${meta.length ? `<div class="meta">${meta.join(" · ")}</div>` : ""}</div>
+    ${opts.noEdit ? "" : `<button class="edit" data-edit="${e.id}" aria-label="Bearbeiten">⋯</button>`}
+  </div>`;
+}
+
+function bindEntries(root, list) {
+  $$(".entry", root).forEach((el) => {
+    el.onclick = async (ev) => {
+      const id = +el.dataset.id;
+      if (ev.target.closest(".edit")) return openEntrySheet(list.entries.find((e) => e.id === id), list);
+      const e = list.entries.find((x) => x.id === id);
+      vibrate();
+      if (e.done) { await api({ op: "readd", id }); toast(`${e.name} wieder auf der Liste`); load(); return; }
+      el.classList.add("done", "leaving");
+      const store = list.kind === "shop" && storeTab !== "Alle" ? storeTab : null;
+      await api({ op: "check", id, store });
+      toast(`${e.name} erledigt`, async () => { await api({ op: "uncheck", id }); load(); });
+      load();
+    };
+  });
+}
+
+function renderShop() {
+  const list = shopList();
+  const open = list.entries.filter((e) => !e.done);
+  const done = list.entries.filter((e) => e.done).sort((a, b) => b.done_at - a.done_at);
+  const byId = Object.fromEntries(list.entries.map((e) => [e.id, e]));
+  const counts = Object.fromEntries(S.stores.map((s) => [s, open.filter((e) => storeOf(e) === s).length]));
+
+  // Nur Maerkte zeigen, die gerade gebraucht werden: mit offenen Artikeln, der gewaehlte, und im Einkaufsmodus die vor Ort
+  const hereStores = S.me.in_zone ? S.store_rows.filter((r) => r.zone_name && r.zone_name === S.me.zone).map((r) => r.name) : [];
+  const shown = S.stores.filter((s) => counts[s] > 0 || s === storeTab || hereStores.includes(s));
+  const hidden = S.stores.length - shown.length;
+  if (storeTab !== "Alle" && !S.stores.includes(storeTab)) storeTab = "Alle";
+  const tabs = ["Alle", ...shown];
+  $("#store-tabs").innerHTML = tabs.map((t) => `<button data-store="${esc(t)}" class="${t === storeTab ? "on" : ""}">${esc(t)}<span class="count">${t === "Alle" ? open.length : counts[t]}</span></button>`).join("")
+    + (hidden ? `<button data-more="1" class="more" title="Weitere Märkte">+${hidden}</button>` : "");
+  const mb = $("#store-tabs [data-more]");
+  if (mb) mb.onclick = () => openSheet(`<h3>Markt wählen</h3>
+    <div class="muted small" style="margin-bottom:10px">Artikel für einen Markt auch direkt eintippen: <b>Zahnpasta @dm</b></div>
+    <div class="chips">${S.stores.filter((x) => !shown.includes(x)).map((x) => `<button class="chip" data-pickstore="${esc(x)}">${esc(x)}</button>`).join("")}</div>`, (sh) => {
+    $$("[data-pickstore]", sh).forEach((b) => (b.onclick = () => { storeTab = b.dataset.pickstore; closeSheet(); renderShop(); }));
+  });
+  $$("#store-tabs button[data-store]").forEach((b) => (b.onclick = () => { storeTab = b.dataset.store; renderShop(); }));
+
+  let html = "";
+  const stores = storeTab === "Alle" ? S.stores : [storeTab];
+  for (const s of stores) {
+    const ids = S.order[s].filter((id) => byId[id] && !byId[id].done && storeOf(byId[id]) === s);
+    if (!ids.length) continue;
+    const learned = S.learned_sessions[s];
+    html += `<div class="group">${storeTab === "Alle" ? `<div class="group-title"><b>${esc(s)}</b><small>${ids.length} Artikel</small></div>` : ""}
+      <div class="entries">${ids.map((id) => entryRow(byId[id])).join("")}</div>
+      ${storeTab !== "Alle" ? `<div class="muted" style="font-size:12px;margin:6px 4px">${learned ? `Sortiert nach eurem Laufweg (${learned} Einkäufe gelernt)` : "Sortiert nach Kategorie – lernt mit jedem Einkauf euren Laufweg"}</div>` : ""}
+    </div>`;
+  }
+  if (!open.length) html = `<div class="empty"><b>Alles erledigt</b>Oben eintippen, was fehlt.</div>`;
+  else if (!html) html = `<div class="empty"><b>Nichts für ${esc(storeTab)}</b>Was du jetzt eintippst, landet bei ${esc(storeTab)}.</div>`;
+  const hist = (storeTab === "Alle" ? done : done.filter((e) => storeOf(e) === storeTab)).slice(0, 50);
+  if (hist.length) {
+    html += `<div class="group-title hist-title"><b>Zuletzt erledigt</b><small>antippen = wieder drauf</small></div>
+      <div class="entries history">${hist.map((e) => entryRow(e, { noEdit: true })).join("")}</div>`;
+  }
+  $("#shop-list").innerHTML = html;
+  bindEntries($("#shop-list"), list);
+}
+
+// ---------- Schnelleingabe + Assistent
+const addInput = $("#add-input");
+async function addFromInput() {
+  const text = addInput.value.trim();
+  if (!text) return;
+  addInput.value = "";
+  const r = await api({ op: "add", list_id: S.shop_list_id, text, store: storeTab && storeTab !== "Alle" ? storeTab : null });
+  vibrate(8);
+  if (r.existing.length && !r.added.length) toast("Steht schon auf der Liste");
+  keepAssist();
+  await load();
+  renderAutocomplete();
+}
+$("#add-btn").onclick = () => { addFromInput(); addInput.focus(); };
+addInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); addFromInput(); } });
+addInput.addEventListener("input", () => { renderAutocomplete(); renderAssist(); });
+addInput.addEventListener("focus", () => { assistOpen = true; renderAssist(); renderAutocomplete(); });
+addInput.addEventListener("blur", () => { setTimeout(() => { if (document.activeElement !== addInput) { assistOpen = false; keepAssist(); } }, 250); });
+
+function keepAssist() {           // Vorschlaege nach dem Befuellen noch kurz zeigen
+  assistOpen = true;
+  clearTimeout(assistTimer);
+  assistTimer = setTimeout(() => { if (document.activeElement !== addInput) { assistOpen = false; renderAssist(); renderAutocomplete(); } }, 20000);
+  renderAssist();
+}
+
+function norm(s) { return s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, ""); }
+function renderAutocomplete() {
+  const box = $("#autocomplete");
+  const raw = addInput.value.split(",").pop().trim();
+  if (!raw || !S) { box.innerHTML = ""; return; }
+  const q = norm(raw.replace(/^\d+[.,]?\d*\s*\S*\s+/, (m) => (/^\d/.test(m) ? "" : m)));
+  const openIds = openItemIds();
+  const hits = S.catalog.filter((c) => !openIds.has(c.id) && norm(c.name).includes(q))
+    .sort((a, b) => (norm(a.name).startsWith(q) ? 0 : 1) - (norm(b.name).startsWith(q) ? 0 : 1) || a.name.length - b.name.length)
+    .slice(0, 5);
+  box.innerHTML = hits.map((h) => `<button data-name="${esc(h.name)}"><span>${esc(h.name)}</span><span class="muted">${esc(catName(h.category))}</span></button>`).join("");
+  $$("button", box).forEach((b) => (b.onmousedown = (e) => e.preventDefault()));
+  $$("button", box).forEach((b) => (b.onclick = async () => {
+    const parts = addInput.value.split(",");
+    const qtyM = parts.pop().trim().match(/^(\d+[.,]?\d*\s*(x|g|kg|l|ml|stk)?)\s+/i);
+    parts.push((qtyM ? qtyM[1] + " " : "") + b.dataset.name);
+    addInput.value = parts.join(", ");
+    await addFromInput();
+    addInput.focus();
+  }));
+}
+
+function renderAssist() {
+  const box = $("#assist");
+  if (!S || !assistOpen || addInput.value.trim()) { box.innerHTML = ""; return; }
+  const openIds = openItemIds();
+  const sugg = S.suggestions.filter((s) => !openIds.has(s.item_id)).slice(0, 5);
+  const freq = S.frequent.filter((f) => !openIds.has(f.item_id) && !sugg.some((s) => s.item_id === f.item_id)).slice(0, 12);
+  let html = "";
+  if (sugg.length) {
+    html += `<div class="card"><div class="muted" style="font-size:13px;margin-bottom:2px">Wäre mal wieder Zeit für …</div>
+      ${sugg.map((s) => `<div class="sugg"><div class="txt"><b>${esc(s.name)}</b>
+        <small>zuletzt ${fmtAgo(s.since_days)} · sonst etwa ${fmtEvery(s.interval_days)}</small></div>
+        <button class="no" data-snooze="${s.item_id}">Noch da</button><button class="yes" data-add="${esc(s.name)}">Drauf</button></div>`).join("")}</div>`;
+  }
+  if (freq.length) {
+    html += `<div class="chips" style="margin:4px 0 8px">${freq.map((f) => `<button class="chip" data-add="${esc(f.name)}">+ ${esc(f.name)}</button>`).join("")}</div>`;
+  }
+  box.innerHTML = html;
+  $$("[data-add]", box).forEach((b) => {
+    b.onmousedown = (e) => e.preventDefault();
+    b.onclick = async () => {
+      vibrate(8);
+      b.disabled = true;
+      await api({ op: "add_item", name: b.dataset.add, source: b.classList.contains("yes") ? "vorschlag" : "app" });
+      keepAssist(); load();
+    };
+  });
+  $$("[data-snooze]", box).forEach((b) => {
+    b.onmousedown = (e) => e.preventDefault();
+    b.onclick = async () => { await api({ op: "snooze", item_id: +b.dataset.snooze }); keepAssist(); load(); };
+  });
+}
+
+// ---------- Bearbeiten
+async function openEntrySheet(e, list) {
+  const { item } = await api({ op: "item_detail", item_id: e.item_id });
+  const isShop = list.kind === "shop";
+  const stores = ["", ...S.stores];
+  const rhythm = item.learned_interval ? `Gelernt: etwa ${fmtEvery(item.learned_interval)} (${item.purchases} Käufe)`
+    : item.purchases ? `${item.purchases}× gekauft – Rhythmus wird ab 3 Käufen gelernt` : "Noch nie gekauft";
+  openSheet(`<h3>${esc(e.name)}</h3>
+    <label>Menge</label><input type="text" id="f-qty" value="${esc(e.qty || "")}" placeholder="z. B. 2 oder 500 g">
+    ${e.meals ? `<div class="info">Zusammengerechnet für ${esc(e.meals)}. Änderst du die Menge, bleibt sie fest – auch wenn ein Gericht gelöscht wird.</div>` : ""}
+    <label>Notiz</label><input type="text" id="f-note" value="${esc(e.note || "")}" placeholder="z. B. die Bio-Variante">
+    ${isShop ? `<label>Markt</label><div class="chips" id="f-store">${stores.map((s) => `<button class="chip ${(e.store || "") === s ? "on" : ""}" data-s="${esc(s)}">${s || "egal"}</button>`).join("")}</div>
+    <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="f-remember" ${item.default_store && item.default_store === e.store ? "checked" : ""}> Diesen Artikel immer dort kaufen</label>` : ""}
+    <label>Kategorie</label><select id="f-cat">${S.categories.map((c) => `<option value="${c.id}" ${c.id === item.category ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select>
+    ${isShop ? `<label>Rhythmus</label><div class="info">${rhythm}</div>
+    <input type="number" id="f-int" min="0" step="1" value="${item.interval_days || ""}" placeholder="eigener Rhythmus in Tagen (optional)" style="margin-top:8px">` : ""}
+    <label>Liste</label><select id="f-list">${S.lists.map((l) => `<option value="${l.id}" ${l.id === list.id ? "selected" : ""}>${esc(l.name)}</option>`).join("")}</select>
+    <div class="sheet-actions"><button class="btn-ghost danger" id="f-del">Entfernen</button><button class="btn" id="f-save">Speichern</button></div>`,
+  (sh) => {
+    let store = e.store || "";
+    $$("#f-store .chip", sh).forEach((b) => (b.onclick = () => { store = b.dataset.s; $$("#f-store .chip", sh).forEach((x) => x.classList.toggle("on", x === b)); }));
+    $("#f-del", sh).onclick = async () => { await api({ op: "delete_entry", id: e.id }); closeSheet(); toast(`${e.name} entfernt`); load(); };
+    $("#f-save", sh).onclick = async () => {
+      const data = { qty: $("#f-qty").value.trim(), note: $("#f-note").value.trim() };
+      if (isShop) { data.store = store; data.remember_store = $("#f-remember").checked; }
+      const nl = +$("#f-list").value;
+      if (nl !== list.id) data.list_id = nl;
+      await api({ op: "update_entry", id: e.id, data });
+      const idata = { category: $("#f-cat").value };
+      if (isShop) idata.interval_days = $("#f-int").value;
+      await api({ op: "update_item", item_id: e.item_id, data: idata });
+      closeSheet(); load();
+    };
+  });
+}
+
+async function openItemSheet(itemId) {
+  const { item } = await api({ op: "item_detail", item_id: itemId });
+  const rhythm = item.learned_interval ? `Gelernt: etwa ${fmtEvery(item.learned_interval)} (${item.purchases} Käufe)`
+    : `${item.purchases}× gekauft – Rhythmus wird ab 3 Käufen gelernt`;
+  const stores = ["", ...S.stores];
+  openSheet(`<h3>${esc(item.name)}</h3>
+    <label>Name</label><input type="text" id="i-name" value="${esc(item.name)}">
+    <label>Kategorie</label><select id="i-cat">${S.categories.map((c) => `<option value="${c.id}" ${c.id === item.category ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select>
+    <label>Standard-Markt</label><div class="chips" id="i-store">${stores.map((s) => `<button class="chip ${(item.default_store || "") === s ? "on" : ""}" data-s="${esc(s)}">${s || "egal"}</button>`).join("")}</div>
+    <label>Rhythmus</label><div class="info">${rhythm}</div>
+    <input type="number" id="i-int" min="0" step="1" value="${item.interval_days || ""}" placeholder="eigener Rhythmus in Tagen (optional)" style="margin-top:8px">
+    <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="i-pin" ${item.pinned ? "checked" : ""}> Stammartikel (immer in der Schnellauswahl)</label>
+    <div class="sheet-actions"><button class="btn-ghost danger" id="i-del">Artikel löschen</button><button class="btn" id="i-save">Speichern</button></div>`,
+  (sh) => {
+    let store = item.default_store || "";
+    $$("#i-store .chip", sh).forEach((b) => (b.onclick = () => { store = b.dataset.s; $$("#i-store .chip", sh).forEach((x) => x.classList.toggle("on", x === b)); }));
+    $("#i-save", sh).onclick = async () => {
+      await api({ op: "update_item", item_id: item.id, data: { name: $("#i-name").value.trim() || item.name, category: $("#i-cat").value,
+        default_store: store || null, interval_days: $("#i-int").value, pinned: $("#i-pin").checked ? 1 : 0 } });
+      closeSheet(); load();
+    };
+    $("#i-del", sh).onclick = async () => {
+      if (!(await ask(`${item.name} löschen?`, "Der Artikel verschwindet samt Kaufhistorie und gelerntem Rhythmus."))) return;
+      await api({ op: "delete_item", item_id: item.id }); closeSheet(); load();
+    };
+  });
+}
+
+// ---------- Woche
+const STAPLES = ["salz", "pfeffer", "salz und pfeffer", "wasser", "öl", "olivenöl", "rapsöl", "sonnenblumenöl", "zucker", "pflanzenöl", "speiseöl"];
+const looksStaple = (line) => {
+  const n = line.toLowerCase().replace(/^(n\.\s*b\.|etwas|nach belieben)\s+/, "").replace(/^[\d.,½¼¾\s-]+(g|kg|ml|l|el|tl|prise\w*|msp\.?)?\s+/, "").split(/[,(]/)[0].trim();
+  return STAPLES.includes(n);
+};
+const findUrl = (v) => (v.match(/https?:\/\/[^\s"'<>]+/i) || [null])[0];
+const chefkochSearch = (q) => `https://www.chefkoch.de/rs/s0/${encodeURIComponent(q.trim())}/Rezepte.html`;
+const expanded = new Set();   // Mahlzeiten mit aufgeklappten Zutaten
+const adding = new Set();     // Tage mit offenem Feld fuer ein weiteres Gericht
+let ddPicked = false;
+let drag = null;
+
+const isToday = (key) => {
+  const t = new Date();
+  return key === `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`;
+};
+const allMeals = () => S.week.flatMap((d) => d.meals);
+
+// Bearbeitungszustand: "n:<tag>" = neues Gericht an diesem Tag, "m:<id>" = Zutaten einer Mahlzeit auf die Liste
+function startEdit(key, data, extra = {}) {
+  weekEdit[key] = {
+    title: data.title || data.dish || data.name || "", url: data.url || null, image: data.image || null, servings: data.servings || null,
+    items: (data.ingredients || []).map((line, i) => ({
+      line, on: data.lines ? data.lines.includes(line) : data.staples ? !data.staples[i] : !looksStaple(line) })),
+    ...extra,
+  };
+}
+
+function dishSuggestions() {
+  const inWeek = new Set(allMeals().map((m) => (m.dish || "").toLowerCase()));
+  const now = Date.now() / 1000;
+  return S.dishes.filter((d) => !inWeek.has(d.name.toLowerCase()) && (!d.last_used || now - d.last_used > 10 * 86400))
+    .sort((a, b) => b.used - a.used || (a.last_used || 0) - (b.last_used || 0)).slice(0, 6);
+}
+
+function editorHtml(key) {
+  const ed = weekEdit[key];
+  const n = ed.items.filter((i) => i.on).length;
+  return `<div class="editor">
+    ${ed.items.length ? `<div class="muted small">Tippen = nicht auf die Liste (Vorrat)</div>` : ""}
+    <div class="ings">${ed.items.map((it, i) => `<button class="chip ing ${it.on ? "on" : "off"}" data-tog="${key}|${i}">${it.on ? "✓ " : ""}${esc(it.line)}</button>`).join("")}</div>
+    <input class="ing-add" data-key="${key}" placeholder="+ Zutat hinzufügen" enterkeyhint="done">
+    ${!ed.url && ed.title && !ed.mealId ? `<a class="small" href="${chefkochSearch(ed.title)}" target="_blank" rel="noopener">Rezepte zu „${esc(ed.title)}“ bei Chefkoch suchen ↗</a>` : ""}
+    <div class="row-actions"><button class="btn" data-save="${key}">${n ? `Speichern + ${n} auf die Liste` : "Speichern"}</button>
+    ${n && !ed.mealId ? `<button class="btn-ghost" data-save-only="${key}">Nur speichern</button>` : ""}
+    <button class="btn-ghost" data-cancel="${key}">Abbrechen</button></div></div>`;
+}
+
+function mealHtml(m) {
+  const key = "m:" + m.id;
+  const n = m.ingredients.length;
+  const open = expanded.has(m.id);
+  let foot;
+  if (weekEdit[key]) foot = editorHtml(key);
+  else foot = `<div class="meal-foot"><button class="ing-toggle" data-exp="${m.id}">${n ? `${open ? "▾" : "▸"} ${n} ${n === 1 ? "Zutat" : "Zutaten"}` : "Keine Zutaten"}</button>
+      <button class="btn-ghost small ${m.on_list ? "onlist" : ""}" data-tolist="${m.id}">${m.on_list ? "✓ Auf der Liste" : "Auf die Liste …"}</button></div>`
+    + (open && n ? `<div class="ings">${m.ingredients.map((x) => `<span class="chip">${esc(x)}</span>`).join("")}</div>` : "");
+  return `<div class="meal" data-meal="${m.id}">
+    <div class="dish-row">${m.image ? `<img class="thumb" src="${esc(m.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ""}
+      <div class="dish-title" data-dish-open="${m.id}" title="${esc(m.title)}">${esc(m.short)}</div>
+      ${m.url ? `<a class="recipe-link" href="${esc(m.url)}" target="_blank" rel="noopener" title="Rezept öffnen">↗</a>` : ""}
+      <span class="drag" data-drag="${m.id}" title="Ziehen zum Verschieben">⠿</span></div>
+    ${foot}</div>`;
+}
+
+function newSlotHtml(day, hasMeals) {
+  const key = "n:" + day;
+  if (weekEdit[key]) {
+    const ed = weekEdit[key];
+    return `<div class="meal new">
+      <div class="dish-row">${ed.image ? `<img class="thumb" src="${esc(ed.image)}" alt="">` : ""}<div class="dish-title static">${esc(ed.title)}</div></div>
+      ${editorHtml(key)}</div>`;
+  }
+  if (hasMeals && !adding.has(day)) return `<button class="add-more" data-addmore="${day}">+ Gericht</button>`;
+  return `<input class="dish" data-slot="${day}" placeholder="${hasMeals ? "Weiteres Gericht (oder Rezept-Link)" : "Was gibt's? (oder Rezept-Link)"}" enterkeyhint="done" autocomplete="off">
+    <div class="dd" data-dd="${day}" hidden></div>`;
+}
+
+function renderWeek() {
+  const days = S.week.filter((d) => !d.extra).map((d) => d.day);
+  const d0 = new Date(days[0] + "T12:00"), d6 = new Date(days[6] + "T12:00");
+  const f = (d) => `${d.getDate()}.${d.getMonth() + 1}.`;
+  $("#week-label").textContent = `${f(d0)} – ${f(d6)}`;
+
+  const active = document.activeElement;
+  if (drag || (active && active.closest && active.closest("#week-days") && active.tagName === "INPUT")) { renderWeekLists(); return; }
+
+  $("#week-days").innerHTML = S.week.map((d) => {
+    const head = d.extra
+      ? `<div class="day-head"><b>Extras</b><small>Desserts, Kuchen, Snacks – auf einen Tag ziehen</small></div>`
+      : (() => { const dt = new Date(d.day + "T12:00"); return `<div class="day-head"><b>${DAYS_LONG[dt.getDay()]}</b><small>${dt.getDate()}.${dt.getMonth() + 1}.</small></div>`; })();
+    const empty = !d.meals.length && !weekEdit["n:" + d.day];
+    return `<div class="card day ${isToday(d.day) ? "today" : ""} ${d.extra ? "extra" : ""} ${empty ? "empty-day" : ""}" data-day="${d.day}">
+      ${head}${d.meals.map(mealHtml).join("")}${newSlotHtml(d.day, d.meals.length > 0)}</div>`;
+  }).join("");
+  bindWeek();
+  renderWeekLists();
+}
+
+function bindWeek() {
+  // Tag antippen: alle Zutaten des Tages auf/zu
+  $$("#week-days .day-head").forEach((h) => (h.onclick = () => {
+    const d = S.week.find((x) => x.day === h.closest(".day").dataset.day);
+    if (!d || !d.meals.length) return;
+    const allOpen = d.meals.every((m) => expanded.has(m.id));
+    d.meals.forEach((m) => (allOpen ? expanded.delete(m.id) : expanded.add(m.id)));
+    renderWeek();
+  }));
+  $$("[data-exp]").forEach((b) => (b.onclick = () => { const id = +b.dataset.exp; expanded.has(id) ? expanded.delete(id) : expanded.add(id); renderWeek(); }));
+  $$("[data-dish-open]").forEach((el) => (el.onclick = () => openDishSheet(allMeals().find((m) => m.id === +el.dataset.dishOpen))));
+  $$("[data-tolist]").forEach((b) => (b.onclick = () => {
+    const m = allMeals().find((x) => x.id === +b.dataset.tolist);
+    startEdit("m:" + m.id, m, { mealId: m.id, day: null, title: m.dish });
+    renderWeek();
+  }));
+  $$("[data-addmore]").forEach((b) => (b.onclick = () => {
+    adding.add(b.dataset.addmore); renderWeek();
+    const inp = $(`input.dish[data-slot="${b.dataset.addmore}"]`); if (inp) inp.focus();
+  }));
+  $$("#week-days input.dish").forEach((inp) => {
+    const day = inp.dataset.slot;
+    inp.addEventListener("focus", () => { ddPicked = false; renderDropdown(day, inp.value); });
+    inp.addEventListener("input", () => renderDropdown(day, inp.value));
+    inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); inp.blur(); } });
+    inp.addEventListener("blur", () => setTimeout(() => {
+      const dd = $(`[data-dd="${day}"]`);
+      if (dd) dd.hidden = true;
+      if (ddPicked) return;
+      const v = inp.value.trim();
+      if (v) commitDish(day, v);
+      else if (adding.has(day)) { adding.delete(day); renderWeek(); }
+    }, 200));
+  });
+  $$("[data-tog]").forEach((b) => (b.onclick = () => { const [key, i] = b.dataset.tog.split("|"); const it = weekEdit[key].items[+i]; it.on = !it.on; renderWeek(); }));
+  $$(".ing-add").forEach((inp) => inp.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    const v = inp.value.trim();
+    if (!v) return;
+    const key = inp.dataset.key;
+    v.split(/[,;]+/).map((x) => x.trim()).filter(Boolean).forEach((line) => weekEdit[key].items.push({ line, on: true }));
+    inp.value = ""; inp.blur(); renderWeek();
+    const again = $(`.ing-add[data-key="${key}"]`); if (again) again.focus();
+  }));
+  $$("[data-save]").forEach((b) => (b.onclick = () => saveMeal(b.dataset.save, true)));
+  $$("[data-save-only]").forEach((b) => (b.onclick = () => saveMeal(b.dataset.saveOnly, false)));
+  $$("[data-cancel]").forEach((b) => (b.onclick = () => {
+    const key = b.dataset.cancel;
+    delete weekEdit[key];
+    if (key.startsWith("n:")) adding.delete(key.slice(2));
+    renderWeek();
+  }));
+  $$("[data-drag]").forEach((h) => h.addEventListener("pointerdown", startDrag));
+}
+
+function ago(ts) {
+  if (!ts) return "";
+  const d = Math.floor((Date.now() / 1000 - ts) / 86400);
+  if (d <= 0) {
+    const h = Math.floor((Date.now() / 1000 - ts) / 3600);
+    return h <= 0 ? "gerade eben" : `vor ${h} Std.`;
+  }
+  return d === 1 ? "gestern" : d < 14 ? `vor ${d} Tagen` : d < 60 ? `vor ${Math.round(d / 7)} Wochen` : `vor ${Math.round(d / 30)} Monaten`;
+}
+function dishRow(d) {
+  const meta = [d.ingredients.length ? `${d.ingredients.length} ${d.ingredients.length === 1 ? "Zutat" : "Zutaten"}` : null,
+    d.last_used ? `zuletzt ${ago(d.last_used)}` : null, d.url ? "Rezept" : null].filter(Boolean).join(" · ");
+  return `<div class="dd-item" data-dish="${esc(d.name)}">
+    ${d.image ? `<img class="thumb sm" src="${esc(d.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="thumb sm ph">🍽</span>`}
+    <div class="dd-main"><div class="dd-name">${esc(d.short || d.name)}</div>${meta ? `<div class="dd-meta">${meta}</div>` : ""}</div>
+    <button class="dd-del" data-deldish="${esc(d.name)}" aria-label="Gericht vergessen">✕</button></div>`;
+}
+function renderDropdown(day, raw) {
+  const dd = $(`[data-dd="${day}"]`);
+  if (!dd) return;
+  const v = raw.trim();
+  const link = findUrl(v);
+  let html = "";
+  if (link) {
+    html = `<div class="dd-item action" data-import="1"><span class="thumb sm ph">↓</span><div class="dd-main"><div class="dd-name">Rezept übernehmen</div>
+      <div class="dd-meta">${esc(link.replace(/^https?:\/\/(www\.)?/, "").slice(0, 48))}…</div></div></div>`;
+  } else if (v) {
+    const q = norm(v);
+    const hits = S.dishes.filter((d) => norm(d.name).includes(q) || norm(d.short || "").includes(q))
+      .sort((a, b) => (norm(a.name).startsWith(q) ? 0 : 1) - (norm(b.name).startsWith(q) ? 0 : 1) || b.used - a.used).slice(0, 6);
+    html = hits.map(dishRow).join("");
+    if (!hits.some((d) => norm(d.name) === q)) {
+      html += `<div class="dd-item action" data-new="1"><span class="thumb sm ph">+</span><div class="dd-main"><div class="dd-name">„${esc(v)}“ als neues Gericht</div></div></div>`;
+    }
+    html += `<a class="dd-item action link" href="${chefkochSearch(v)}" target="_blank" rel="noopener"><span class="thumb sm ph">↗</span>
+      <div class="dd-main"><div class="dd-name">Rezepte bei Chefkoch suchen</div><div class="dd-meta">Link danach hier einfügen oder teilen</div></div></a>`;
+  } else {
+    const later = dishSuggestions();
+    const inWeek = new Set(allMeals().map((m) => (m.dish || "").toLowerCase()));
+    const fav = S.dishes.filter((d) => !inWeek.has(d.name.toLowerCase()) && !later.includes(d)).sort((a, b) => b.used - a.used).slice(0, 4);
+    if (later.length) html += `<div class="dd-head">Länger nicht gegessen</div>` + later.map(dishRow).join("");
+    if (fav.length) html += `<div class="dd-head">Oft gekocht</div>` + fav.map(dishRow).join("");
+    html += `<div class="dd-hint">Gericht eintippen oder Rezept-Link einfügen (auch geteilt aus der Chefkoch-App)</div>`;
+  }
+  dd.innerHTML = html;
+  dd.hidden = !html;
+  const inp = $(`input.dish[data-slot="${day}"]`);
+  const pick = (val) => { ddPicked = true; dd.hidden = true; if (inp) inp.blur(); commitDish(day, val); };
+  $$(".dd-item, .dd-del", dd).forEach((el) => el.addEventListener("mousedown", (e) => { if (!el.classList.contains("link")) e.preventDefault(); }));
+  $$("[data-dish]", dd).forEach((el) => (el.onclick = (e) => { if (!e.target.closest(".dd-del")) pick(el.dataset.dish); }));
+  $$("[data-new], [data-import]", dd).forEach((el) => (el.onclick = () => pick(v)));
+  $$("[data-deldish]", dd).forEach((b) => (b.onclick = async (e) => {
+    e.stopPropagation();
+    ddPicked = true;
+    const typed = inp ? inp.value : "";
+    const name = b.dataset.deldish;
+    if (await ask("Gericht vergessen?", `„${name}“ wird aus den gemerkten Rezepten entfernt. Der Wochenplan bleibt unverändert.`, "Vergessen")) {
+      await api({ op: "delete_dish", name });
+      S.dishes = S.dishes.filter((d) => d.name !== name);
+      toast(`„${name}“ vergessen`);
+    }
+    const fresh = $(`input.dish[data-slot="${day}"]`);
+    ddPicked = false;
+    if (fresh) { fresh.value = typed; fresh.focus(); renderDropdown(day, typed); }
+  }));
+}
+
+async function commitDish(day, v) {
+  const key = "n:" + day;
+  const link = findUrl(v);
+  if (link) {
+    toast("Rezept wird geladen …");
+    const r = await api({ op: "import_recipe", url: link });
+    if (!r.ok) { toast(r.error || "Import fehlgeschlagen"); renderWeek(); return; }
+    startEdit(key, r.recipe, { day });
+    toast(`${r.recipe.title}: ${r.recipe.ingredients.length} Zutaten`);
+    renderWeek(); return;
+  }
+  const known = S.dishes.find((d) => d.name.toLowerCase() === v.toLowerCase() || (d.short || "").toLowerCase() === v.toLowerCase());
+  if (known) startEdit(key, { ...known, title: known.name }, { day });
+  else startEdit(key, { title: v }, { day });
+  renderWeek();
+  if (!known) { const a = $(`.ing-add[data-key="${key}"]`); if (a) a.focus(); }
+}
+
+function mealToast(r, title) {
+  const p = [];
+  if (r.added && r.added.length) p.push(`${r.added.length} neu`);
+  if (r.summed && r.summed.length) p.push(`${r.summed.length} ergänzt`);
+  if (r.removed && r.removed.length) p.push(`${r.removed.length} entfernt`);
+  toast(p.length ? `${title}: ${p.join(", ")}` : `${title} gespeichert`);
+}
+
+async function saveMeal(key, add) {
+  const ed = weekEdit[key];
+  const lines = ed.items.filter((i) => i.on).map((i) => i.line);
+  const send = async (merge) => {
+    const r = await api({ op: "set_meal", meal_id: ed.mealId || null, day: ed.day, title: ed.title,
+      ingredients: ed.items.map((i) => i.line), add, add_lines: lines, url: ed.url, image: ed.image, servings: ed.servings, merge });
+    delete weekEdit[key];
+    if (key.startsWith("n:")) adding.delete(key.slice(2));
+    mealToast(r, ed.title);
+    load();
+  };
+  if (!add) return send(null);
+  const { similar } = await api({ op: "check_similar", lines });
+  if (!similar || !similar.length) return send(null);
+  const choice = similar.map(() => true);
+  openSheet(`<h3>Schon auf der Liste?</h3>
+    <div class="muted small" style="margin-bottom:10px">Diese Zutaten ähneln Artikeln, die schon draufstehen. Zusammenlegen addiert die Mengen.</div>
+    <div class="places">${similar.map((x, i) => `<button class="place on" data-sim="${i}"><span class="radio"></span>
+      <span class="ptxt"><b>${esc(x.name)} → ${esc(x.existing)}</b><small>zusammenlegen</small></span></button>`).join("")}</div>
+    <div class="sheet-actions"><button class="btn" id="sim-ok">Weiter</button></div>`, (sh) => {
+    $$("[data-sim]", sh).forEach((b) => (b.onclick = () => {
+      const i = +b.dataset.sim;
+      choice[i] = !choice[i];
+      b.classList.toggle("on", choice[i]);
+      $("small", b).textContent = choice[i] ? "zusammenlegen" : "getrennt eintragen";
+    }));
+    $("#sim-ok", sh).onclick = () => {
+      const merge = {};
+      similar.forEach((x, i) => { if (choice[i]) merge[x.line] = x.existing; });
+      closeSheet();
+      send(merge);
+    };
+  });
+}
+
+// Rezept bearbeiten: Name, Kurzname, Link, Zutaten (Menge + Bezeichnung)
+async function openDishSheet(meal, dishName) {
+  const name = meal ? meal.dish : dishName;
+  const { dish } = await api({ op: "get_dish", name });
+  if (!dish) return toast("Rezept nicht gefunden");
+  let rows = dish.rows.map((r) => ({ ...r }));
+  const rowsHtml = () => rows.map((r, i) => `<div class="ing-row" data-row="${i}">
+      <input class="q" value="${esc(r.qty)}" placeholder="Menge" inputmode="text">
+      <input class="t" value="${esc(r.text)}" placeholder="Zutat">
+      <button class="dd-del" data-rm="${i}" aria-label="Zutat entfernen">✕</button></div>`).join("");
+  const collect = (sh) => { rows = $$(".ing-row", sh).map((el) => ({ qty: $(".q", el).value.trim(), text: $(".t", el).value.trim() })); };
+  openSheet(`<h3>Rezept bearbeiten</h3>
+    <label>Name</label><input type="text" id="d-name" value="${esc(dish.name)}">
+    <label>Kurzname (Wochenplan und Liste)</label><input type="text" id="d-short" value="${esc(dish.short)}">
+    <label>Rezept-Link</label><input type="text" id="d-url" value="${esc(dish.url || "")}" placeholder="https://…">
+    <label>Zutaten${dish.servings ? ` · für ${dish.servings} Portionen` : ""}</label>
+    <div id="d-rows" class="ing-rows">${rowsHtml()}</div>
+    <button class="btn-ghost small" id="d-addrow" style="margin-top:8px">+ Zutat</button>
+    <div class="sheet-actions">${meal ? `<button class="btn-ghost danger" id="d-remove">Vom Tag entfernen</button>`
+      : `<button class="btn-ghost danger" id="d-delete">Rezept löschen</button>`}<button class="btn" id="d-save">Speichern</button></div>`,
+  (sh) => {
+    const bindRows = () => $$("[data-rm]", sh).forEach((b) => (b.onclick = () => {
+      collect(sh); rows.splice(+b.dataset.rm, 1); $("#d-rows", sh).innerHTML = rowsHtml(); bindRows();
+    }));
+    bindRows();
+    $("#d-addrow", sh).onclick = () => {
+      collect(sh); rows.push({ qty: "", text: "" }); $("#d-rows", sh).innerHTML = rowsHtml(); bindRows();
+      const last = $$(".ing-row", sh).pop(); if (last) $(".q", last).focus();
+    };
+    $("#d-save", sh).onclick = async () => {
+      collect(sh);
+      const ingredients = rows.filter((r) => r.text).map((r) => (r.qty ? `${r.qty} ${r.text}` : r.text));
+      const r = await api({ op: "update_dish", id: dish.id, name: $("#d-name", sh).value.trim(), short: $("#d-short", sh).value.trim(),
+        url: $("#d-url", sh).value.trim(), ingredients });
+      if (r.ok === false) return toast(r.error);
+      closeSheet();
+      toast(r.synced ? "Rezept gespeichert – Einkaufsliste angepasst" : "Rezept gespeichert");
+      load();
+    };
+    const rm = $("#d-remove", sh);
+    if (rm) rm.onclick = async () => {
+      const r = await api({ op: "delete_meal", meal_id: meal.id });
+      closeSheet();
+      toast(r.removed && r.removed.length ? `${meal.short} entfernt – ${r.removed.length} ${r.removed.length === 1 ? "Zutat" : "Zutaten"} von der Liste genommen` : `${meal.short} entfernt`);
+      load();
+    };
+    const del = $("#d-delete", sh);
+    if (del) del.onclick = async () => {
+      if (!(await ask("Rezept löschen?", `„${dish.short}“ wird aus den gemerkten Rezepten entfernt. Der Wochenplan bleibt unverändert.`))) return;
+      await api({ op: "delete_dish", name: dish.name });
+      closeSheet(); toast(`„${dish.short}“ gelöscht`); load();
+    };
+  });
+}
+
+// Drag & Drop (Maus und Touch): Griff ⠿ einer Mahlzeit auf einen anderen Tag oder zu den Extras ziehen
+function startDrag(e) {
+  e.preventDefault();
+  const el = e.target.closest(".meal");
+  const r = el.getBoundingClientRect();
+  const ghost = el.cloneNode(true);
+  ghost.classList.add("card");
+  Object.assign(ghost.style, { position: "fixed", left: r.left + "px", top: r.top + "px", width: r.width + "px",
+    margin: 0, zIndex: 60, pointerEvents: "none", opacity: 0.95, boxShadow: "0 12px 30px rgba(0,0,0,.35)", transform: "scale(1.02)" });
+  document.body.appendChild(ghost);
+  el.classList.add("dragging");
+  drag = { id: +el.dataset.meal, src: el.closest(".day").dataset.day, el, ghost, dy: e.clientY - r.top, y: e.clientY,
+    y0: e.clientY, moved: false, target: null, raf: 0 };
+  vibrate(20);
+  const move = (ev) => { drag.y = ev.clientY; if (Math.abs(drag.y - drag.y0) > 24) drag.moved = true; place(); };
+  const place = () => {
+    drag.ghost.style.top = drag.y - drag.dy + "px";
+    let tgt = null;
+    for (const c of $$("#week-days .day")) { const b = c.getBoundingClientRect(); if (drag.y >= b.top && drag.y <= b.bottom) tgt = c; }
+    $$("#week-days .day").forEach((c) => c.classList.toggle("drop-target", c === tgt && c.dataset.day !== drag.src));
+    drag.target = tgt;
+  };
+  const scroll = () => {
+    if (!drag) return;
+    // erst scrollen, wenn wirklich gezogen wird – und nur am Rand, in Richtung der Bewegung
+    const bottom = innerHeight - ($("#tabbar") ? $("#tabbar").offsetHeight : 0);
+    if (drag.moved) {
+      if (drag.y < 70 && drag.y < drag.y0) window.scrollBy(0, -10);
+      else if (drag.y > bottom - 50 && drag.y > drag.y0) window.scrollBy(0, 10);
+    }
+    place();
+    drag.raf = requestAnimationFrame(scroll);
+  };
+  drag.raf = requestAnimationFrame(scroll);
+  const up = async () => {
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", up);
+    window.removeEventListener("pointercancel", up);
+    cancelAnimationFrame(drag.raf);
+    const { id, src, target, ghost: g, el: m } = drag;
+    g.remove(); m.classList.remove("dragging");
+    $$("#week-days .day").forEach((x) => x.classList.remove("drop-target"));
+    drag = null;
+    if (target && target.dataset.day !== src) {
+      vibrate(15);
+      await api({ op: "move_meal", meal_id: id, to: target.dataset.day });
+      load();
+    }
+  };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
+  window.addEventListener("pointercancel", up);
+}
+
+function renderWeekLists() {
+  const openIds = openItemIds();
+  const due = S.suggestions_week.filter((s) => !openIds.has(s.item_id));
+  $("#week-due").innerHTML = due.length ? `<div class="card">${due.map((s) => `<div class="sugg"><div class="txt"><b>${esc(s.name)}</b>
+      <small>${s.due_now ? "jetzt fällig" : "im Lauf der Woche fällig"} · etwa ${fmtEvery(s.interval_days)}</small></div>
+      <button class="no" data-snooze="${s.item_id}">Noch da</button><button class="yes" data-add="${esc(s.name)}">Drauf</button></div>`).join("")}
+      <div class="row-actions"><button class="btn-ghost" id="due-all">Alle drauf</button></div></div>`
+    : `<div class="card muted">Noch nichts fällig. Die App lernt euren Rhythmus ab dem dritten Kauf eines Artikels.</div>`;
+  $$("#week-due [data-add]").forEach((b) => (b.onclick = async () => { await api({ op: "add_item", name: b.dataset.add, source: "vorschlag" }); load(); }));
+  $$("#week-due [data-snooze]").forEach((b) => (b.onclick = async () => { await api({ op: "snooze", item_id: +b.dataset.snooze }); load(); }));
+  const da = $("#due-all");
+  if (da) da.onclick = async () => { for (const s of due) await api({ op: "add_item", name: s.name, source: "vorschlag" }); toast(`${due.length} Artikel auf die Liste`); load(); };
+
+  $("#week-frequent").innerHTML = S.frequent.length ? S.frequent.map((f) => `<button class="chip ${openIds.has(f.item_id) ? "on" : ""}" data-f="${esc(f.name)}" data-id="${f.item_id}">${openIds.has(f.item_id) ? "✓ " : "+ "}${esc(f.name)}</button>`).join("")
+    : `<span class="muted">Erscheinen, sobald ihr ein paar Mal eingekauft habt.</span>`;
+  $$("#week-frequent [data-f]").forEach((b) => (b.onclick = async () => {
+    if (b.classList.contains("on")) return;
+    vibrate(8); await api({ op: "add_item", name: b.dataset.f }); load();
+  }));
+}
+$$(".weeknav [data-week]").forEach((b) => (b.onclick = () => { weekOffset += +b.dataset.week; load(); }));
+
+// ---------- Projekte
+function renderProjects() {
+  const projects = S.lists.filter((l) => l.kind === "project");
+  if (projectId && !projects.find((p) => p.id === projectId)) projectId = null;
+  $("#projects").hidden = !!projectId;
+  $("#project-detail").hidden = !projectId;
+  if (!projectId) {
+    $("#projects").innerHTML = projects.map((p) => {
+      const pct = p.total ? Math.round(((p.total - p.open) / p.total) * 100) : 0;
+      return `<div class="card project" data-p="${p.id}"><div class="p-main"><b>${esc(p.name)}</b>
+        <div class="muted" style="font-size:13px">${p.open} offen${p.store ? " · " + esc(p.store) : ""}</div>
+        <div class="progress"><div style="width:${pct}%"></div></div></div><span class="muted">›</span></div>`;
+    }).join("") + `<button class="btn" id="project-new" style="width:100%;padding:14px;margin-top:6px">+ Neues Projekt</button>`;
+    $$("[data-p]").forEach((el) => (el.onclick = () => { projectId = +el.dataset.p; renderProjects(); }));
+    $("#project-new").onclick = () => openSheet(`<h3>Neues Projekt</h3>
+      <label>Name</label><input type="text" id="np-name" placeholder="z. B. Baumhaus">
+      <label>Wo einkaufen? (optional)</label><input type="text" id="np-store" placeholder="z. B. Baumarkt">
+      <div class="sheet-actions"><button class="btn" id="np-ok">Anlegen</button></div>`, (sh) => {
+      $("#np-name", sh).focus();
+      $("#np-ok", sh).onclick = async () => {
+        const name = $("#np-name").value.trim();
+        if (!name) return;
+        const r = await api({ op: "create_list", name, store: $("#np-store").value.trim() || null });
+        projectId = r.id; closeSheet(); load();
+      };
+    });
+    return;
+  }
+  const p = projects.find((x) => x.id === projectId);
+  $("#title").textContent = p.name;
+  const open = p.entries.filter((e) => !e.done).sort((a, b) => a.added_at - b.added_at);
+  const done = p.entries.filter((e) => e.done);
+  $("#project-list").innerHTML = (open.length ? `<div class="entries">${open.map((e) => entryRow(e)).join("")}</div>` : `<div class="empty"><b>Noch leer</b>Material oben eintragen.</div>`)
+    + (done.length ? `<h2>Erledigt</h2><div class="entries">${done.map((e) => entryRow(e, { noEdit: true })).join("")}</div>` : "");
+  bindEntries($("#project-list"), p);
+}
+$("#project-back").onclick = () => { projectId = null; renderProjects(); renderStatus(); };
+async function addProject() {
+  const v = $("#padd-input").value.trim();
+  if (!v) return;
+  $("#padd-input").value = "";
+  await api({ op: "add", list_id: projectId, text: v });
+  load();
+}
+$("#padd-btn").onclick = () => { addProject(); $("#padd-input").focus(); };
+$("#padd-input").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); addProject(); } });
+$("#project-rename").onclick = async () => {
+  const p = S.lists.find((l) => l.id === projectId);
+  const n = await askText("Projekt umbenennen", p.name);
+  if (n && n.trim()) { await api({ op: "update_list", id: projectId, data: { name: n.trim() } }); load(); }
+};
+$("#project-delete").onclick = async () => {
+  const p = S.lists.find((l) => l.id === projectId);
+  if (!(await ask("Projekt löschen?", `„${p.name}“ wird mit allen Einträgen gelöscht.`))) return;
+  await api({ op: "delete_list", id: projectId }); projectId = null; load();
+};
+
+// ---------- Mehr
+const TAG_URL = (id) => `https://www.home-assistant.io/tag/${id}`;
+function qrImg(text, cell = 5) {
+  const qr = qrcode(0, "M");
+  qr.addData(text);
+  qr.make();
+  return qr.createDataURL(cell, 2);
+}
+function renderStores() {
+  const rows = S.store_rows;
+  $("#stores").innerHTML = rows.map((r, i) => `<div class="store-row" data-store-id="${r.id}">
+      <div class="txt"><b>${esc(r.name)}</b><small>${r.zone ? "Popup: " + esc(r.zone_name) : "ohne Popup"}${i === 0 ? " · Standardmarkt" : ""}</small></div>
+      <button class="btn-ghost small" data-mv="${r.id}|-1" ${i === 0 ? "disabled" : ""}>↑</button>
+      <button class="btn-ghost small" data-mv="${r.id}|1" ${i === rows.length - 1 ? "disabled" : ""}>↓</button></div>`).join("")
+    + `<button class="btn" id="store-add" style="width:100%;margin-top:10px">+ Markt hinzufügen</button>`;
+  $$("#stores [data-mv]").forEach((b) => (b.onclick = async (e) => {
+    e.stopPropagation();
+    const [id, dir] = b.dataset.mv.split("|");
+    await api({ op: "move_store", id: +id, dir: +dir }); load();
+  }));
+  $$("#stores .store-row").forEach((el) => (el.onclick = (e) => {
+    if (e.target.closest("button")) return;
+    openStoreSheet(rows.find((r) => r.id === +el.dataset.storeId));
+  }));
+  $("#store-add").onclick = () => openStoreSheet(null);
+}
+
+function openStoreSheet(store) {
+  let sel = store && store.zone ? { type: "zone", zone: store.zone } : { type: store ? "none" : "search" };
+  let results = [];
+  const draw = (sh) => {
+    const opt = (key, title, sub, active) => `<button class="place ${active ? "on" : ""}" data-place="${esc(key)}">
+      <span class="radio"></span><span class="ptxt"><b>${esc(title)}</b>${sub ? `<small>${esc(sub)}</small>` : ""}</span></button>`;
+    let html = "";
+    results.forEach((r, i) => { html += opt("res:" + i, r.title, [r.sub, r.dist_km != null ? r.dist_km + " km" : ""].filter(Boolean).join(" · "), sel.type === "new" && sel.src === "res:" + i); });
+    html += opt("none", "Kein Popup", "Markt nur als Reiter in der Liste", sel.type === "none");
+    for (const z of S.zones) html += opt("zone:" + z.entity_id, z.name, `vorhandene Zone · ${Math.round(z.radius || 0)} m`, sel.type === "zone" && sel.zone === z.entity_id);
+    for (const h of S.here) html += opt(`here:${h.lat},${h.lon}`, `Aktueller Standort von ${h.name}`, "neue Zone hier anlegen – praktisch, wenn ihr gerade dort seid",
+      sel.type === "new" && sel.src === "here:" + h.name);
+    $("#place-list", sh).innerHTML = html;
+    $$("[data-place]", sh).forEach((b) => (b.onclick = () => {
+      const k = b.dataset.place;
+      if (k === "none") sel = { type: "none" };
+      else if (k.startsWith("zone:")) sel = { type: "zone", zone: k.slice(5) };
+      else if (k.startsWith("here:")) { const h = S.here.find((x) => k === `here:${x.lat},${x.lon}`); sel = { type: "new", lat: h.lat, lon: h.lon, src: "here:" + h.name }; }
+      else if (k.startsWith("res:")) { const r = results[+k.slice(4)]; sel = { type: "new", lat: r.lat, lon: r.lon, src: k }; }
+      draw(sh);
+    }));
+  };
+  openSheet(`<h3>${store ? esc(store.name) : "Markt hinzufügen"}</h3>
+    <label>Name</label><input type="text" id="st-name" value="${esc(store ? store.name : "")}" placeholder="z. B. dm, Lidl, Bauhaus">
+    <label>Wo? Ort oder Straße – leer lassen = rund um Zuhause</label>
+    <div class="searchrow"><input type="text" id="st-q" placeholder="z. B. Roth" enterkeyhint="search">
+      <button class="btn" id="st-go">Läden suchen</button></div>
+    <div class="muted small" id="st-hint" style="margin-top:6px">Sucht Läden mit dem Namen oben, z. B. alle dm-Filialen in Roth.</div>
+    <div id="place-list" class="places"></div>
+    <div class="sheet-actions">${store ? `<button class="btn-ghost danger" id="st-del">Löschen</button>` : ""}<button class="btn" id="st-save">Speichern</button></div>`,
+  (sh) => {
+    draw(sh);
+    const doSearch = async () => {
+      const name = $("#st-name", sh).value.trim(), place = $("#st-q", sh).value.trim();
+      if (!name && !place) return toast("Erst den Namen des Markts eingeben");
+      $("#st-go", sh).textContent = "Suche …";
+      const r = await api({ op: "geo_search", name, place });
+      $("#st-go", sh).textContent = "Läden suchen";
+      if (!r.ok) { toast(r.error || "Suche fehlgeschlagen"); return; }
+      results = r.results;
+      $("#st-hint", sh).textContent = r.fallback
+        ? "Keinen Laden mit diesem Namen gefunden – das sind Adressen. Tipp: nur die Marke als Name, z. B. „dm“."
+        : results.length ? `${results.length} Läden gefunden, nach Entfernung sortiert.` : "";
+      if (!results.length) toast("Nichts gefunden – Name kürzer oder anderen Ort probieren");
+      else { sel = { type: "new", lat: results[0].lat, lon: results[0].lon, src: "res:0" }; }
+      draw(sh);
+    };
+    $("#st-go", sh).onclick = doSearch;
+    $("#st-q", sh).addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); doSearch(); } });
+    if (!store) $("#st-name", sh).focus();
+    if ($("#st-del", sh)) $("#st-del", sh).onclick = async () => {
+      if (!(await ask(`${store.name} löschen?`, "Offene Artikel dieses Markts wandern zum Standardmarkt. Die Zone in Home Assistant bleibt bestehen."))) return;
+      const r = await api({ op: "delete_store", id: store.id });
+      if (!r.ok) return toast(r.error);
+      closeSheet(); load();
+    };
+    $("#st-save", sh).onclick = async () => {
+      const name = $("#st-name", sh).value.trim();
+      if (!name) return toast("Bitte einen Namen eingeben");
+      if (sel.type === "search") sel = { type: "none" };
+      const body = { op: store ? "update_store" : "add_store", id: store && store.id, name };
+      if (sel.type === "none") body.zone = null;
+      else if (sel.type === "zone") body.zone = sel.zone;
+      else body.new_zone = { name: `Einkauf ${name}`, lat: sel.lat, lon: sel.lon, radius: 80 };
+      $("#st-save", sh).disabled = true;
+      const r = await api(body);
+      $("#st-save", sh).disabled = false;
+      if (!r.ok) return toast(r.error || "Speichern fehlgeschlagen");
+      closeSheet();
+      toast(body.new_zone ? `${name} angelegt – Zone „Einkauf ${name}“ erstellt` : `${name} gespeichert`);
+      load();
+    };
+  });
+}
+
+function renderDishesMore() {
+  const q = norm($("#dish-search").value || "");
+  const list = S.dishes.filter((d) => !q || norm(d.name).includes(q) || norm(d.short || "").includes(q))
+    .sort((a, b) => (a.short || a.name).localeCompare(b.short || b.name, "de"));
+  $("#dish-list-more").innerHTML = list.length ? `<div class="entries">${list.slice(0, 80).map((d) => `<div class="entry" data-dishname="${esc(d.name)}">
+      ${d.image ? `<img class="thumb sm" style="margin-left:-2px" src="${esc(d.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="thumb sm ph">🍽</span>`}
+      <div class="main"><div class="name">${esc(d.short || d.name)}</div>
+      <div class="meta">${d.ingredients.length} ${d.ingredients.length === 1 ? "Zutat" : "Zutaten"}${d.used ? ` · ${d.used}× geplant` : ""}${d.url ? " · Rezept-Link" : ""}</div></div>
+      <span class="edit">›</span></div>`).join("")}</div>` : `<p class="muted">Noch keine Rezepte. Im Wochenplan ein Gericht eintragen oder einen Rezept-Link einfügen.</p>`;
+  $$("#dish-list-more [data-dishname]").forEach((el) => (el.onclick = () => openDishSheet(null, el.dataset.dishname)));
+}
+
+function renderMore() {
+  renderStores();
+  renderDishesMore();
+  const learn = S.tag_learn;
+  $("#tag-learn").textContent = learn ? `Jetzt Tag scannen … (${learn} s)` : "NFC-Tag anlernen";
+  $("#tag-list").innerHTML = S.tags.length ? S.tags.map((t) => `<div class="tag-row"><div class="txt"><b>${esc(t.item)}</b>
+      <small>${esc(t.tag_id)}${t.list && t.list !== "Einkauf" ? " · " + esc(t.list) : ""}</small></div>
+      <button class="btn-ghost" data-qr="${esc(t.tag_id)}" data-item="${esc(t.item)}">QR</button>
+      <button class="btn-ghost danger" data-del="${esc(t.tag_id)}">✕</button></div>`).join("")
+    : `<p class="muted">Noch keine Tags.</p>`;
+  $$("[data-qr]").forEach((b) => (b.onclick = () => showQr(b.dataset.qr, b.dataset.item)));
+  $$("[data-del]").forEach((b) => (b.onclick = async () => { if (await ask("Tag löschen?", "Beim Scannen kommt dann nichts mehr auf die Liste.")) { await api({ op: "delete_tag", tag_id: b.dataset.del }); load(); } }));
+
+  const q = norm($("#catalog-search").value || "");
+  const items = S.catalog.filter((c) => !q || norm(c.name).includes(q)).slice(0, 80);
+  $("#catalog").innerHTML = items.length ? `<div class="entries">${items.map((c) => `<div class="entry" data-item="${c.id}">
+      <span class="dot" style="background:${catColor(c.category)}"></span>
+      <div class="main"><div class="name">${esc(c.name)}${c.pinned ? ' <span class="badge-src">Stamm</span>' : ""}</div>
+      <div class="meta">${esc(catName(c.category))}${c.default_store ? " · " + esc(c.default_store) : ""}${c.interval_days ? " · alle " + c.interval_days + " T." : ""}</div></div>
+      <span class="edit">›</span></div>`).join("")}</div>` : `<p class="muted">Keine Artikel.</p>`;
+  $$("#catalog [data-item]").forEach((el) => (el.onclick = () => openItemSheet(+el.dataset.item)));
+
+  const lines = [`Home Assistant: ${S.ha ? "verbunden" : "nicht verbunden"}`, `Angemeldet als: ${esc(S.me.name)}`];
+  for (const s of S.stores) lines.push(`${esc(s)}: ${S.learned_sessions[s]} Einkäufe für den Laufweg gelernt`);
+  lines.push(`${S.catalog.length} Artikel bekannt, ${S.dishes.length} Gerichte`);
+  $("#info").innerHTML = lines.join("<br>");
+}
+$("#catalog-search").addEventListener("input", renderMore);
+$("#dish-search").addEventListener("input", renderDishesMore);
+let learnTimer = null;
+$("#tag-learn").onclick = async () => {
+  await api({ op: "tag_learn", on: true });
+  toast("Jetzt den NFC-Tag mit dem Handy scannen");
+  clearInterval(learnTimer);
+  learnTimer = setInterval(() => { if (S.tag_learn > 0) { S.tag_learn--; if (view === "more") renderMore(); } else clearInterval(learnTimer); }, 1000);
+  load();
+};
+function showQr(tagId, item) {
+  openSheet(`<h3>${esc(item)}</h3><div class="qr"><img src="${qrImg(TAG_URL(tagId), 6)}" alt="QR"></div>
+    <p class="muted">Mit der Home-Assistant-App oder der Handykamera scannen – ${esc(item)} landet auf der Liste.
+    Den gleichen Code kannst du auch in der Companion-App auf einen NFC-Tag schreiben: <br><small>${esc(tagId)}</small></p>
+    <div class="sheet-actions"><button class="btn" id="qr-print-one">Drucken</button></div>`, (sh) => {
+    $("#qr-print-one", sh).onclick = () => printLabels([{ tag_id: tagId, item }]);
+  });
+}
+$("#qr-new").onclick = () => openSheet(`<h3>QR-Etikett erstellen</h3>
+  <label>Artikel</label><input type="text" id="qn-item" list="catalog-list" placeholder="z. B. Klopapier">
+  <div class="sheet-actions"><button class="btn" id="qn-ok">Erstellen</button></div>`, (sh) => {
+  ensureCatalogDatalist();
+  $("#qn-item", sh).focus();
+  $("#qn-ok", sh).onclick = async () => {
+    const item = $("#qn-item").value.trim();
+    if (!item) return;
+    const r = await api({ op: "new_qr_tag", item });
+    await load();
+    showQr(r.tag_id, item);
+  };
+});
+$("#qr-print").onclick = () => printLabels(S.tags.map((t) => ({ tag_id: t.tag_id, item: t.item })));
+function printLabels(tags) {
+  if (!tags.length) return toast("Noch keine Tags");
+  $("#print-area").innerHTML = tags.map((t) => `<div class="label"><img src="${qrImg(TAG_URL(t.tag_id), 6)}"><div>${esc(t.item)}</div></div>`).join("");
+  setTimeout(() => window.print(), 100);
+}
+
+// ---------------------------------------------------------------- Navigation
+$$("#tabbar button").forEach((b) => (b.onclick = () => {
+  view = b.dataset.view;
+  $("#toast").hidden = true;
+  $$("#tabbar button").forEach((x) => x.classList.toggle("active", x === b));
+  $$(".view").forEach((v) => v.classList.toggle("active", v.id === "view-" + view));
+  if (view !== "projects") projectId = null;
+  window.scrollTo(0, 0);
+  render();
+}));
+
+load().then(connectWs);

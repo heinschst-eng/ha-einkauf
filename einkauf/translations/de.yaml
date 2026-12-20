@@ -1,0 +1,27 @@
+configuration:
+  stores:
+    name: Märkte
+    description: Nur Startwerte beim ersten Start – Märkte jetzt in der App unter Mehr → Märkte verwalten.
+  shop_zones:
+    name: Einkaufszonen
+    description: Nur Startwerte beim ersten Start – Orte jetzt in der App unter Mehr → Märkte festlegen.
+  import_lists:
+    name: Importlisten
+    description: To-do-Listen (z. B. Alexa), deren Einträge automatisch übernommen und dort gelöscht werden.
+  auto_items:
+    name: Geräte-Artikel
+    description: Entität meldet etwas (Zustand nicht mehr "off") -> Artikel kommt auf die Liste.
+  notify_enter:
+    name: Popup beim Ankommen
+  notify_partner:
+    name: Hinweis an die anderen
+    description: "\"… ist beim Einkaufen – fehlt noch was?\""
+  notify_leave:
+    name: Hinweis beim Verlassen
+    description: Meldet nicht gekaufte Artikel.
+  persons:
+    name: Personen (optional)
+    description: Nur nötig, wenn der Benachrichtigungsdienst nicht automatisch erkannt wird.
+  open_path:
+    name: Link für Benachrichtigungen (optional)
+    description: Leer lassen – wird automatisch ermittelt.

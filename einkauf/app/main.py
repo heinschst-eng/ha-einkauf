@@ -1,0 +1,566 @@
+"""Einkaufsliste – Home-Assistant-App (Ingress)."""
+import asyncio
+import json
+import logging
+import os
+import re
+import secrets
+import shutil
+import sqlite3
+import time
+from pathlib import Path
+
+from aiohttp import WSMsgType, web
+
+from ha import HA
+import geo
+from recipes import fetch_recipe
+from store import DONE_KEEP, Store, is_staple
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("einkauf")
+
+BASE = Path(__file__).parent
+DATA = Path(os.environ.get("DATA_DIR", "/data"))
+OPTIONS_FILE = DATA / "options.json"
+SHARE = Path(os.environ.get("SHARE_DIR", "/share/einkauf"))
+SNAPSHOT = SHARE / "einkauf-sicherung.db"
+SNAPSHOT_EVERY = 6 * 3600
+OFF_STATES = {"off", "unavailable", "unknown", "false", "none", ""}
+
+DEFAULT_OPTIONS = {
+    "stores": ["Supermarkt"],
+    "shop_zones": [],
+    "import_lists": ["todo.shopping_list"],
+    "auto_items": [],
+    "notify_enter": True,
+    "notify_partner": True,
+    "notify_leave": True,
+    "persons": [],
+    "open_path": "",
+}
+
+
+def load_options():
+    opts = dict(DEFAULT_OPTIONS)
+    try:
+        opts.update(json.loads(OPTIONS_FILE.read_text()))
+    except FileNotFoundError:
+        pass
+    except Exception as e:  # noqa: BLE001
+        log.warning("options.json nicht lesbar: %s", e)
+    return opts
+
+
+def slug(s):
+    s = (s or "").lower()
+    for a, b in (("ä", "a"), ("ö", "o"), ("ü", "u"), ("ß", "ss")):
+        s = s.replace(a, b)
+    return re.sub(r"[^a-z0-9]+", "_", s).strip("_")
+
+
+class App:
+    def __init__(self):
+        DATA.mkdir(parents=True, exist_ok=True)
+        db_file = DATA / "einkauf.db"
+        if not db_file.exists() and SNAPSHOT.exists():
+            # Neuinstallation (z. B. Umzug auf die GitHub-Version): letzte Sicherung uebernehmen
+            shutil.copy2(SNAPSHOT, db_file)
+            log.info("Daten aus %s uebernommen", SNAPSHOT)
+        self.opts = load_options()
+        self.db = Store(str(DATA / "einkauf.db"), self.opts["stores"], self.opts.get("shop_zones"))
+        self.ha = HA(self.on_ha_event)
+        self.clients = set()
+        self.open_url = self.opts.get("open_path") or None
+        self.slug = None
+        self.enter_ts = {}          # person -> Zeitpunkt der Ankunft
+        self.last_enter_push = {}
+        self.tag_learn_until = 0
+        self.pending_tag = None
+        self._publish_task = None
+
+    # ================================================================ HA-Personen/Zonen
+    def zone_names(self):
+        names = {}
+        for z in self.db.shop_zones():
+            st = self.ha.states.get(z)
+            if st:
+                names[st["attributes"].get("friendly_name", z)] = z
+        return names
+
+    def zone_label(self, zone):
+        if not zone:
+            return None
+        st = self.ha.states.get(zone)
+        return st["attributes"].get("friendly_name", zone) if st else zone
+
+    def zone_choices(self):
+        out = []
+        for eid, st in self.ha.states.items():
+            if eid.startswith("zone.") and eid != "zone.home":
+                a = st["attributes"]
+                out.append({"entity_id": eid, "name": a.get("friendly_name", eid), "lat": a.get("latitude"),
+                            "lon": a.get("longitude"), "radius": a.get("radius")})
+        return sorted(out, key=lambda z: z["name"])
+
+    def home_coords(self):
+        st = self.ha.states.get("zone.home")
+        if st and st["attributes"].get("latitude"):
+            return float(st["attributes"]["latitude"]), float(st["attributes"]["longitude"])
+        return None
+
+    async def create_zone(self, name, lat, lon, radius=80):
+        res = await self.ha.call({"type": "zone/create", "name": name, "latitude": float(lat),
+                                  "longitude": float(lon), "radius": float(radius), "icon": "mdi:cart"})
+        eid = "zone." + res["id"]
+        for _ in range(20):                    # warten, bis HA die Zone als Entitaet fuehrt
+            if eid in self.ha.states:
+                break
+            await asyncio.sleep(0.25)
+        return eid
+
+    def person_locations(self):
+        out = []
+        for eid, st in self.ha.states.items():
+            a = st["attributes"]
+            if eid.startswith("person.") and a.get("latitude") is not None:
+                out.append({"name": a.get("friendly_name", eid), "lat": a["latitude"], "lon": a["longitude"],
+                            "accuracy": a.get("gps_accuracy")})
+        return out
+
+    def persons(self):
+        notify_services = set((self.ha.services or {}).get("notify", {}).keys())
+        overrides = {p.get("person"): p for p in self.opts.get("persons") or []}
+        out = []
+        for eid, st in self.ha.states.items():
+            if not eid.startswith("person."):
+                continue
+            a = st["attributes"]
+            svc = (overrides.get(eid) or {}).get("notify")
+            if not svc:
+                for tr in a.get("device_trackers") or []:
+                    cand = "mobile_app_" + tr.split(".", 1)[1]
+                    if cand in notify_services:
+                        svc = cand
+                        break
+            out.append({"entity_id": eid, "name": a.get("friendly_name", eid), "user_id": a.get("user_id"),
+                        "state": st["state"], "notify": svc})
+        return out
+
+    def person_for_user(self, user_id):
+        for p in self.persons():
+            if user_id and p["user_id"] == user_id:
+                return p
+        return None
+
+    def state_in_zone(self, st):
+        """Person-Zustand (dict) befindet sich in einer Einkaufszone?"""
+        if not st:
+            return False
+        zones = set(self.db.shop_zones())
+        in_zones = (st.get("attributes") or {}).get("in_zones")
+        if in_zones is not None:
+            return bool(zones.intersection(in_zones))
+        return st.get("state") in self.zone_names()
+
+    def person_in_zone(self, p):
+        return bool(p) and self.state_in_zone(self.ha.states.get(p["entity_id"]))
+
+    async def resolve_open_url(self):
+        if self.opts.get("open_path"):
+            self.open_url = self.opts["open_path"]
+            return
+        info = await self.ha.supervisor_self()
+        self.slug = info.get("slug")
+        if self.slug:
+            self.open_url = await self.ha.panel_url(self.slug) or f"/{self.slug}"
+        log.info("Link fuer Benachrichtigungen: %s", self.open_url)
+
+    # ================================================================ HA-Ereignisse
+    async def on_ha_event(self, et, data):
+        if et == "connected":
+            await self.resolve_open_url()
+            self.schedule_publish()
+            return
+        if et == "state_changed":
+            eid = data.get("entity_id", "")
+            old = (data.get("old_state") or {}).get("state")
+            new = (data.get("new_state") or {}).get("state")
+            if old == new or new is None:
+                return
+            if eid.startswith("person."):
+                await self.on_person_move(eid, data.get("old_state"), data.get("new_state"))
+            for ai in self.opts.get("auto_items") or []:
+                if ai.get("entity") == eid and str(new).lower() not in OFF_STATES and str(old).lower() in OFF_STATES:
+                    _, created = self.db.add_item(None, ai["item"], None, "Gerät", source="geraet")
+                    if created:
+                        log.info("Automatisch hinzugefuegt: %s (%s)", ai["item"], eid)
+                        await self.changed()
+        elif et == "tag_scanned":
+            await self.on_tag(data.get("tag_id"), data.get("device_id"))
+        elif et == "einkauf_add":
+            items = data.get("item") or data.get("items")
+            if isinstance(items, str):
+                items = [items]
+            lid = None
+            if data.get("list"):
+                row = self.db.one("SELECT id FROM lists WHERE name=? COLLATE NOCASE", (data["list"],))
+                lid = row["id"] if row else None
+            for it in items or []:
+                self.db.add_text(lid or self.db.shop_list_id(), str(it), data.get("user") or "Home Assistant", "ha")
+            await self.changed()
+
+    async def on_person_move(self, eid, old_st, new_st):
+        if not old_st or old_st.get("state") in ("unknown", "unavailable"):
+            return
+        was_in, now_in = self.state_in_zone(old_st), self.state_in_zone(new_st)
+        new = new_st.get("state")
+        persons = {p["entity_id"]: p for p in self.persons()}
+        p = persons.get(eid)
+        if not p:
+            return
+        now = time.time()
+        if now_in and not was_in:
+            self.enter_ts[eid] = now
+            await self.changed()
+            n_all, per = self.db.open_summary()
+            in_zones = set(((new_st or {}).get("attributes") or {}).get("in_zones") or [])
+            here = [r["name"] for r in self.db.store_rows() if r["zone"] in in_zones] or list(per)
+            per = {k: v for k, v in per.items() if k in here}
+            n = sum(len(v) for v in per.values())
+            if self.opts["notify_enter"] and n and now - self.last_enter_push.get(eid, 0) > 20 * 60:
+                self.last_enter_push[eid] = now
+                parts = ", ".join(f"{s} {len(v)}" for s, v in per.items() if v)
+                await self.ha.notify(p["notify"], f"{new}: {n} Artikel auf der Liste", f"{parts} – tippen zum Öffnen",
+                                     url=self.open_url, tag="einkauf_zone",
+                                     actions=[{"action": "URI", "title": "Liste öffnen", "uri": self.open_url}])
+            if self.opts["notify_partner"]:
+                for other in persons.values():
+                    if other["entity_id"] != eid and other["notify"] and not self.person_in_zone(other):
+                        await self.ha.notify(other["notify"], f"{p['name']} ist beim Einkaufen",
+                                             "Fehlt noch was? Jetzt ergänzen – erscheint sofort auf der Liste.",
+                                             url=self.open_url, tag="einkauf_partner", timeout=45 * 60)
+        elif was_in and not now_in:
+            since = self.enter_ts.pop(eid, None)
+            await self.ha.clear_notification(p["notify"], "einkauf_zone")
+            for other in persons.values():
+                if other["entity_id"] != eid and other["notify"]:
+                    await self.ha.clear_notification(other["notify"], "einkauf_partner")
+            await self.changed()
+            if not (self.opts["notify_leave"] and since):
+                return
+            bought = self.db.one("SELECT COUNT(*) c FROM purchases WHERE user=? AND ts>?", (p["name"], since))["c"]
+            n, per = self.db.open_summary()
+            if bought and n:
+                names = [x for v in per.values() for x in v]
+                txt = ", ".join(names[:6]) + (" …" if len(names) > 6 else "")
+                await self.ha.notify(p["notify"], f"{n} Artikel nicht gekauft", f"{txt} – bleiben auf der Liste.",
+                                     url=self.open_url, tag="einkauf_rest", timeout=2 * 3600)
+
+    async def on_tag(self, tag_id, device_id):
+        if not tag_id:
+            return
+        t = self.db.tag(tag_id)
+        svc, who = None, "NFC"
+        if device_id:
+            dname = await self.ha.device_name(device_id)
+            cand = "mobile_app_" + slug(dname) if dname else None
+            for p in self.persons():
+                if p["notify"] == cand:
+                    svc, who = cand, p["name"]
+        if not svc and device_id:
+            svc = "mobile_app_" + slug(await self.ha.device_name(device_id) or "")
+            if svc not in (self.ha.services or {}).get("notify", {}):
+                svc = None
+        if t:
+            _, created = self.db.add_item(t["list_id"] or self.db.shop_list_id(), t["name"], None, who, source="nfc")
+            await self.changed()
+            msg = "steht jetzt auf der Liste" if created else "stand schon auf der Liste"
+            await self.ha.notify(svc, t["name"], msg, tag="einkauf_nfc", timeout=8)
+        elif time.time() < self.tag_learn_until or tag_id.startswith("einkauf-"):
+            self.pending_tag = {"tag_id": tag_id, "ts": time.time()}
+            await self.changed()
+            await self.ha.notify(svc, "Neuer Tag erkannt", "In der Einkaufsliste einen Artikel zuordnen.",
+                                 url=self.open_url, tag="einkauf_nfc", timeout=120)
+
+    # ================================================================ Abgleich / Veroeffentlichung
+    async def import_loop(self):
+        await self.ha.connected.wait()
+        while True:
+            for eid in self.opts.get("import_lists") or []:
+                try:
+                    items = await self.ha.todo_items(eid)
+                except Exception as e:  # noqa: BLE001
+                    log.debug("Import %s: %s", eid, e)
+                    continue
+                if not items:
+                    continue
+                src = "alexa" if "alexa" in eid else "ha"
+                for it in items:
+                    self.db.add_text(self.db.shop_list_id(), it.get("summary", ""), "Sprache" if src == "alexa" else "HA", src)
+                try:
+                    await self.ha.todo_remove(eid, [it["uid"] for it in items if it.get("uid")])
+                except Exception as e:  # noqa: BLE001
+                    log.warning("Konnte Eintraege aus %s nicht entfernen: %s", eid, e)
+                log.info("%d Eintraege aus %s uebernommen", len(items), eid)
+                await self.changed()
+            await asyncio.sleep(30)
+
+    def snapshot(self):
+        """Konsistente Kopie der Datenbank nach /share legen (Sicherung + Umzug)."""
+        try:
+            SHARE.mkdir(parents=True, exist_ok=True)
+            tmp = SNAPSHOT.with_suffix(".tmp")
+            dst = sqlite3.connect(str(tmp))
+            with dst:
+                self.db.db.backup(dst)
+            dst.close()
+            os.replace(tmp, SNAPSHOT)
+            self.last_snapshot = time.time()
+        except Exception as e:  # noqa: BLE001
+            log.warning("Sicherung nach %s nicht moeglich: %s", SHARE, e)
+
+    async def housekeeping(self):
+        self.snapshot()
+        while True:
+            if time.time() - getattr(self, "last_snapshot", 0) > SNAPSHOT_EVERY:
+                self.snapshot()
+            self.db.clear_done(older_than=DONE_KEEP)
+            self.db.x("DELETE FROM snoozes WHERE until<?", (time.time(),))
+            await asyncio.sleep(600)
+
+    def schedule_publish(self):
+        if self._publish_task and not self._publish_task.done():
+            return
+        self._publish_task = asyncio.create_task(self._publish())
+
+    async def _publish(self):
+        await asyncio.sleep(1.5)
+        n, per = self.db.open_summary()
+        attrs = {"friendly_name": "Einkaufsliste", "icon": "mdi:cart", "unit_of_measurement": "Artikel",
+                 "state_class": "measurement"}
+        for s, v in per.items():
+            attrs[slug(s)] = v
+        attrs["maerkte"] = {s: len(v) for s, v in per.items()}
+        await self.ha.set_state("sensor.einkaufsliste_offen", n, attrs)
+
+    async def changed(self):
+        self.schedule_publish()
+        dead = set()
+        for ws in self.clients:
+            try:
+                await ws.send_str('{"type":"changed"}')
+            except Exception:  # noqa: BLE001
+                dead.add(ws)
+        self.clients -= dead
+
+    # ================================================================ Web
+    def user(self, request):
+        uid = request.headers.get("X-Remote-User-Id")
+        p = self.person_for_user(uid)
+        name = (p or {}).get("name") or request.headers.get("X-Remote-User-Display-Name") \
+            or request.headers.get("X-Remote-User-Name") or "Test"
+        return name, p
+
+    async def state(self, request):
+        name, p = self.user(request)
+        in_zone = self.person_in_zone(p)
+        db = self.db
+        shop_id = db.shop_list_id()
+        lists = []
+        for l in db.q("SELECT * FROM lists WHERE archived=0 ORDER BY kind DESC, sort, id"):
+            es = db.entries(l["id"])
+            lists.append({**l, "open": sum(1 for e in es if not e["done"]), "total": len(es), "entries": es})
+        order, learned = {}, {}
+        shop_entries = next(l["entries"] for l in lists if l["id"] == shop_id)
+        for s in db.stores:
+            key, n = db.sort_key_factory(s)
+            order[s] = [e["id"] for e in sorted(shop_entries, key=key)]
+            learned[s] = n
+        others = [{"name": x["name"], "in_zone": self.person_in_zone(x)} for x in self.persons()
+                  if not p or x["entity_id"] != p["entity_id"]]
+        days = db.week_days(int(request.query.get("week", 0)))
+        return web.json_response({
+            "me": {"name": name, "in_zone": in_zone, "zone": p["state"] if in_zone else None},
+            "others": others,
+            "ha": self.ha.connected.is_set(),
+            "stores": db.stores,
+            "store_rows": [{**r, "zone_name": self.zone_label(r["zone"])} for r in db.store_rows()],
+            "zones": self.zone_choices(),
+            "here": self.person_locations(),
+            "shop_list_id": shop_id,
+            "lists": lists,
+            "order": order,
+            "learned_sessions": learned,
+            "suggestions": db.suggestions(0),
+            "suggestions_week": db.suggestions(7),
+            "frequent": db.frequent(),
+            "catalog": db.catalog(),
+            "categories": db.categories(),
+            "week": db.week(days),
+            "dishes": db.dishes(),
+            "tags": db.tags(),
+            "pending_tag": self.pending_tag if self.pending_tag and time.time() - self.pending_tag["ts"] < 900 else None,
+            "tag_learn": max(0, int(self.tag_learn_until - time.time())),
+        })
+
+    async def api(self, request):
+        """Alle schreibenden Aktionen ueber einen Endpunkt: {"op": ..., ...}"""
+        name, p = self.user(request)
+        b = await request.json()
+        op = b.get("op")
+        db = self.db
+        res = {"ok": True}
+        if op == "add":
+            r = db.add_text(int(b.get("list_id") or db.shop_list_id()), b.get("text", ""), name,
+                            b.get("source", "app"), b.get("store"))
+            res["added"] = [eid for eid, new in r if new]
+            res["existing"] = [eid for eid, new in r if not new]
+        elif op == "add_item":
+            eid, new = db.add_item(int(b.get("list_id") or db.shop_list_id()), b["name"], b.get("qty"), name,
+                                   b.get("source", "app"))
+            res["added"] = [eid] if new else []
+        elif op == "check":
+            db.check(int(b["id"]), name, b.get("store"), self.person_in_zone(p))
+        elif op == "uncheck":
+            db.uncheck(int(b["id"]))
+        elif op == "update_entry":
+            db.update_entry(int(b["id"]), b.get("data", {}))
+        elif op == "delete_entry":
+            db.delete_entry(int(b["id"]))
+        elif op == "clear_done":
+            db.clear_done(int(b["list_id"]))
+        elif op == "snooze":
+            db.snooze(int(b["item_id"]))
+        elif op == "update_item":
+            data = b.get("data", {})
+            if "interval_days" in data:
+                v = data["interval_days"]
+                data["interval_days"] = float(v) if v not in (None, "", 0, "0") else None
+            db.update_item(int(b["item_id"]), data)
+        elif op == "item_detail":
+            res["item"] = db.item_detail(int(b["item_id"]))
+        elif op == "delete_item":
+            db.delete_item(int(b["item_id"]))
+        elif op == "create_list":
+            res["id"] = db.create_list(b["name"].strip(), "project", b.get("icon"), b.get("store"))
+        elif op == "update_list":
+            db.update_list(int(b["id"]), b.get("data", {}))
+        elif op == "delete_list":
+            db.delete_list(int(b["id"]))
+        elif op == "set_meal":
+            res.update(db.save_meal(b.get("meal_id"), b.get("day"), b.get("title"), b.get("ingredients"),
+                                    b.get("add", True), name, b.get("add_lines"), b.get("url"), b.get("image"),
+                                    b.get("servings"), b.get("merge")))
+        elif op == "delete_meal":
+            res["removed"] = db.delete_meal(int(b["meal_id"]))
+        elif op == "get_dish":
+            res["dish"] = db.dish_detail(b["name"])
+        elif op == "update_dish":
+            try:
+                res.update(db.update_dish(int(b["id"]), b.get("name"), b.get("short"), b.get("ingredients") or [],
+                                          b.get("url"), name))
+            except ValueError as e:
+                return web.json_response({"ok": False, "error": str(e)})
+        elif op == "readd":
+            res["id"] = db.readd(int(b["id"]), name)
+        elif op == "check_similar":
+            res["similar"] = db.similar_on_list(b.get("lines") or [])
+        elif op in ("add_store", "update_store", "move_store", "delete_store", "geo_search"):
+            try:
+                if op == "geo_search":
+                    name, place = (b.get("name") or "").strip(), (b.get("place") or "").strip()
+                    res["results"] = await geo.search_shops(name or place, place or None, self.home_coords())
+                    if not res["results"]:      # Rueckfall: freie Adress-/Ortssuche
+                        res["results"] = await geo.search(" ".join(x for x in (name, place) if x), self.home_coords())
+                        res["fallback"] = True
+                    res["here"] = self.person_locations()
+                    return web.json_response(res)
+                zone = b.get("zone")
+                nz = b.get("new_zone")
+                if nz:
+                    zone = await self.create_zone(nz["name"], nz["lat"], nz["lon"], nz.get("radius", 80))
+                if op == "add_store":
+                    db.add_store(b["name"], zone)
+                elif op == "update_store":
+                    db.update_store(int(b["id"]), b.get("name"), zone if ("zone" in b or nz) else "__keep__")
+                elif op == "move_store":
+                    db.move_store(int(b["id"]), int(b["dir"]))
+                elif op == "delete_store":
+                    db.delete_store(int(b["id"]))
+            except Exception as e:  # noqa: BLE001
+                return web.json_response({"ok": False, "error": str(e)})
+        elif op == "delete_dish":
+            db.delete_dish(b["name"])
+        elif op == "move_meal":
+            db.move_meal(int(b["meal_id"]), b["to"])
+        elif op == "import_recipe":
+            try:
+                rec = await fetch_recipe(b["url"].strip())
+            except Exception as e:  # noqa: BLE001
+                return web.json_response({"ok": False, "error": str(e)})
+            rec["staples"] = [is_staple(i) for i in rec["ingredients"]]
+            return web.json_response({"ok": True, "recipe": rec})
+        elif op == "tag_learn":
+            self.tag_learn_until = time.time() + 120 if b.get("on", True) else 0
+        elif op == "assign_tag":
+            db.assign_tag(b["tag_id"], b["item"], b.get("list_id"))
+            if self.pending_tag and self.pending_tag["tag_id"] == b["tag_id"]:
+                self.pending_tag = None
+            self.tag_learn_until = 0
+        elif op == "new_qr_tag":
+            tag_id = f"einkauf-{slug(b['item'])[:20]}-{secrets.token_hex(3)}"
+            db.assign_tag(tag_id, b["item"], b.get("list_id"))
+            res["tag_id"] = tag_id
+        elif op == "delete_tag":
+            db.delete_tag(b["tag_id"])
+        elif op == "dismiss_pending_tag":
+            self.pending_tag = None
+        else:
+            raise web.HTTPBadRequest(text=f"unbekannte Aktion {op}")
+        await self.changed()
+        return web.json_response(res)
+
+    async def ws_handler(self, request):
+        ws = web.WebSocketResponse(heartbeat=25)
+        await ws.prepare(request)
+        self.clients.add(ws)
+        try:
+            async for m in ws:
+                if m.type == WSMsgType.ERROR:
+                    break
+        finally:
+            self.clients.discard(ws)
+        return ws
+
+    async def index(self, request):
+        html = (BASE / "static" / "index.html").read_text(encoding="utf-8")
+        return web.Response(text=html, content_type="text/html",
+                            headers={"Cache-Control": "no-store"})
+
+    async def startup(self, app):
+        await self.ha.start()
+        asyncio.create_task(self.import_loop())
+        asyncio.create_task(self.housekeeping())
+
+    @web.middleware
+    async def only_ingress(self, request, handler):
+        # Im HA-Betrieb nur Zugriffe ueber den Ingress-Proxy des Supervisors zulassen
+        if self.ha.enabled and request.remote not in ("172.30.32.2", "127.0.0.1"):
+            raise web.HTTPForbidden()
+        return await handler(request)
+
+    def web_app(self):
+        app = web.Application(middlewares=[self.only_ingress])
+        app.router.add_get("/", self.index)
+        app.router.add_get("/api/state", self.state)
+        app.router.add_post("/api/do", self.api)
+        app.router.add_get("/ws", self.ws_handler)
+        app.router.add_static("/static", BASE / "static", append_version=False)
+        app.on_startup.append(self.startup)
+        return app
+
+
+if __name__ == "__main__":
+    a = App()
+    web.run_app(a.web_app(), host="0.0.0.0", port=int(os.environ.get("PORT", 8099)), access_log=None)

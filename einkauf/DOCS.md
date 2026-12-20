@@ -1,0 +1,24 @@
+# Einkaufsliste
+
+Intelligente Einkaufsliste für Home Assistant.
+
+- **Schnell eintragen:** `2 Milch, Brot, 500 g Hack` – mehrere Artikel auf einmal, mit Mengen.
+- **Lernt den Rhythmus:** Ab dem dritten Kauf eines Artikels schlägt die App ihn vor, wenn er wieder fällig ist.
+  Vorschläge erscheinen nur, während jemand die Liste befüllt.
+- **Lernt den Laufweg:** Die Reihenfolge, in der im Markt abgehakt wird, bestimmt die Sortierung (je Markt).
+- **Popup am Markt:** Beim Betreten einer Einkaufszone kommt eine Benachrichtigung mit Link zur Liste.
+- **NFC/QR:** Unter *Mehr* Tags anlernen oder QR-Etiketten drucken. Scannen setzt den Artikel auf die Liste.
+- **Woche:** Essensplan Mo–So. Gerichte merken sich ihre Zutaten.
+- **Projekte:** Eigene Listen, z. B. fürs Baumhaus.
+- **Sprache:** Einträge in den Importlisten (Alexa, HA-Einkaufsliste) werden übernommen.
+- **Geräte:** z. B. Bohnenbehälter leer -> Kaffeebohnen auf die Liste.
+
+Die App legt `sensor.einkaufsliste_offen` an (Anzahl offener Artikel, Artikel je Markt als Attribute).
+
+Eigene Automationen können Artikel per Ereignis hinzufügen:
+
+```yaml
+event: einkauf_add
+event_data:
+  item: Klopapier
+```

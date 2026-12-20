@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1">
+<meta name="theme-color" content="#111418">
+<title>Einkauf</title>
+<link rel="stylesheet" href="static/style.css?v=0.4.0">
+</head>
+<body>
+<header id="top">
+  <div class="titlebar">
+    <h1 id="title">Einkauf</h1>
+    <div id="status"></div>
+  </div>
+  <div id="pending"></div>
+</header>
+
+<main>
+  <!-- LISTE -->
+  <section id="view-list" class="view active">
+    <div class="addbar" id="addbar-shop">
+      <input id="add-input" type="text" inputmode="text" autocomplete="off" autocapitalize="sentences"
+             enterkeyhint="done" placeholder="Was fehlt? z. B. 2 Milch, Brot">
+      <button id="add-btn" class="btn-round" aria-label="Hinzufügen">+</button>
+    </div>
+    <div id="autocomplete" class="autocomplete"></div>
+    <div id="assist" class="assist"></div>
+    <div id="store-tabs" class="segments"></div>
+    <div id="shop-list"></div>
+  </section>
+
+  <!-- WOCHE -->
+  <section id="view-week" class="view">
+    <div class="weeknav">
+      <button class="btn-ghost" data-week="-1">‹</button>
+      <div id="week-label"></div>
+      <button class="btn-ghost" data-week="1">›</button>
+    </div>
+    <div id="week-days"></div>
+    <h2>Diese Woche wohl fällig</h2>
+    <div id="week-due"></div>
+    <h2>Stammartikel</h2>
+    <div id="week-frequent" class="chips"></div>
+  </section>
+
+  <!-- PROJEKTE -->
+  <section id="view-projects" class="view">
+    <div id="projects"></div>
+    <div id="project-detail" hidden>
+      <button class="btn-ghost back" id="project-back">‹ Alle Projekte</button>
+      <div class="addbar">
+        <input id="padd-input" type="text" autocomplete="off" autocapitalize="sentences" enterkeyhint="done"
+               placeholder="Material hinzufügen …">
+        <button id="padd-btn" class="btn-round">+</button>
+      </div>
+      <div id="project-list"></div>
+      <div class="row-actions">
+        <button class="btn-ghost" id="project-rename">Umbenennen</button>
+        <button class="btn-ghost danger" id="project-delete">Projekt löschen</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- MEHR -->
+  <section id="view-more" class="view">
+    <h2>Rezepte</h2>
+    <input id="dish-search" class="search" type="search" placeholder="Rezept suchen …">
+    <div id="dish-list-more"></div>
+    <h2>Märkte</h2>
+    <div class="card" id="stores"></div>
+    <h2>NFC-Tags &amp; QR-Codes</h2>
+    <div class="card">
+      <p class="muted">Tag am Schrank: einmal scannen, Artikel steht auf der Liste – ohne App zu öffnen.</p>
+      <div class="row-actions">
+        <button class="btn" id="tag-learn">NFC-Tag anlernen</button>
+        <button class="btn-ghost" id="qr-new">QR-Etikett erstellen</button>
+        <button class="btn-ghost" id="qr-print">Etiketten drucken</button>
+      </div>
+      <div id="tag-list"></div>
+    </div>
+    <h2>Artikel</h2>
+    <input id="catalog-search" class="search" type="search" placeholder="Artikel suchen …">
+    <div id="catalog"></div>
+    <h2>Status</h2>
+    <div id="info" class="card muted"></div>
+  </section>
+</main>
+
+<nav id="tabbar">
+  <button data-view="list" class="active"><span class="ico">☰</span><span>Liste</span></button>
+  <button data-view="week"><span class="ico">▦</span><span>Woche</span></button>
+  <button data-view="projects"><span class="ico">⚒</span><span>Projekte</span></button>
+  <button data-view="more"><span class="ico">⋯</span><span>Mehr</span></button>
+</nav>
+
+<div id="sheet-backdrop" hidden></div>
+<div id="sheet" hidden></div>
+<div id="toast" hidden></div>
+<div id="print-area"></div>
+
+<script src="static/qrcode.js?v=0.4.0"></script>
+<script src="static/app.js?v=0.4.0"></script>
+</body>
+</html>
