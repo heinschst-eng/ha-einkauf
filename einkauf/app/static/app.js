@@ -76,8 +76,36 @@ function openSheet(html, onMount) {
   $("#sheet").hidden = false;
   $("#sheet-backdrop").hidden = false;
   onMount && onMount($("#sheet"));
+  syncHistory();
 }
-function closeSheet() { $("#sheet").hidden = true; $("#sheet-backdrop").hidden = true; }
+function closeSheet() { $("#sheet").hidden = true; $("#sheet-backdrop").hidden = true; syncHistory(); }
+
+// Zuruecktaste (Android/HA-App): schliesst erst Fenster, Rueckfragen, aufgeklappte Zeilen, dann zurueck zur Liste.
+// Solange etwas offen ist, liegt genau ein eigener Eintrag im Verlauf.
+let layered = false, ignorePop = 0;
+function anythingOpen() {
+  return !$("#sheet").hidden || !!$(".dlg-wrap") || view !== "list" || openEntry !== null;
+}
+function syncHistory() {
+  const need = anythingOpen();
+  if (need && !layered) { history.pushState({ einkauf: 1 }, ""); layered = true; }
+  else if (!need && layered) { layered = false; ignorePop++; history.back(); }
+}
+window.addEventListener("popstate", () => {
+  if (ignorePop) {
+    ignorePop--;
+    if (anythingOpen() && !layered) { history.pushState({ einkauf: 1 }, ""); layered = true; }
+    return;
+  }
+  layered = false;
+  const dlg = $$(".dlg-wrap").pop();
+  if (dlg) $('[data-r="0"]', dlg).click();
+  else if (!$("#sheet").hidden) { $("#sheet").hidden = true; $("#sheet-backdrop").hidden = true; }
+  else if (openEntry !== null) collapseEntry();
+  else if (view === "projects" && projectId) { projectId = null; renderProjects(); renderStatus(); }
+  else if (view !== "list") $('#tabbar [data-view="list"]').click();
+  if (anythingOpen() && !layered) { history.pushState({ einkauf: 1 }, ""); layered = true; }
+});
 
 // Eigene Rueckfragen statt Browser-Fenster: ask() -> true/false, askText() -> Text oder null
 function dialog({ title, text, input, ok = "OK", danger = false }) {
@@ -90,8 +118,9 @@ function dialog({ title, text, input, ok = "OK", danger = false }) {
       <div class="dlg-actions"><button class="btn-ghost" data-r="0">Abbrechen</button>
       <button class="btn ${danger ? "danger" : ""}" data-r="1">${esc(ok)}</button></div></div>`;
     document.body.appendChild(wrap);
+    syncHistory();
     const inp = $(".dlg-input", wrap);
-    const done = (r) => { wrap.remove(); resolve(input !== undefined ? (r ? inp.value.trim() || null : null) : r); };
+    const done = (r) => { wrap.remove(); setTimeout(syncHistory, 0); resolve(input !== undefined ? (r ? inp.value.trim() || null : null) : r); };
     $$("[data-r]", wrap).forEach((b) => (b.onclick = () => done(b.dataset.r === "1")));
     wrap.addEventListener("click", (e) => { if (e.target === wrap) done(false); });
     if (inp) { inp.focus(); inp.select(); inp.addEventListener("keydown", (e) => { if (e.key === "Enter") done(true); if (e.key === "Escape") done(false); }); }
@@ -116,6 +145,7 @@ function render() {
   if (view === "week") renderWeek();
   if (view === "projects") renderProjects();
   if (view === "more") renderMore();
+  syncHistory();
 }
 
 function renderStatus() {
@@ -162,6 +192,7 @@ function collapseEntry() {           // ohne Neuaufbau, damit der eigentliche Ti
   flushInline();
   openEntry = null;
   $$(".entry-wrap.open").forEach((w) => { w.classList.remove("open"); const d = $(".details", w); if (d) d.remove(); });
+  syncHistory();
 }
 
 // Menge/Notiz direkt in der aufgeklappten Zeile
@@ -293,6 +324,7 @@ function bindEntries(root, list) {
       await flushInline();
       openEntry = openEntry === id ? null : id;   // Zeile: Details auf/zu, andere klappen zu
       render();
+      syncHistory();
     };
   });
   $$(".details", root).forEach((d) => {
@@ -1458,6 +1490,7 @@ $$("#tabbar button").forEach((b) => (b.onclick = () => {
   if (view !== "projects") projectId = null;
   window.scrollTo(0, 0);
   render();
+  syncHistory();
 }));
 
 document.addEventListener("pointerdown", (e) => {

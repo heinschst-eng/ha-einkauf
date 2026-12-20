@@ -1,3 +1,6 @@
+## 0.10.6
+- Zurücktaste: schließt nacheinander Rückfrage, Fenster (z. B. Stammdaten), aufgeklappte Zeile und führt von Woche/Projekte/Mehr zurück zur Liste – erst dann schließt die App
+
 ## 0.10.5
 - Zeile: kleines 🍽-Symbol (mit Anzahl), wenn der Artikel zu einem Gericht gehört
 
