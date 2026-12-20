@@ -358,7 +358,22 @@ class App:
         except Exception as e:  # noqa: BLE001
             log.warning("Sicherung nach %s nicht moeglich: %s", SHARE, e)
 
+    async def fill_barcode_images(self):
+        for r in self.db.q("SELECT code, qty FROM barcodes WHERE qty IS NOT NULL"):
+            if products.pack_qty(r["qty"]) != r["qty"]:
+                self.db.x("UPDATE barcodes SET qty=? WHERE code=?", (products.pack_qty(r["qty"]) or None, r["code"]))
+        for r in self.db.q("SELECT code FROM barcodes WHERE image IS NULL AND product IS NOT NULL LIMIT 30"):
+            info = None
+            try:
+                info = await products.lookup(r["code"])
+            except Exception:  # noqa: BLE001
+                pass
+            self.db.x("UPDATE barcodes SET image=?, qty=COALESCE(qty, ?) WHERE code=?",
+                      ((info or {}).get("image") or "", (info or {}).get("qty") or None, r["code"]))
+        await self.changed()
+
     async def housekeeping(self):
+        asyncio.create_task(self.fill_barcode_images())
         self.snapshot()
         while True:
             if time.time() - getattr(self, "last_snapshot", 0) > SNAPSHOT_EVERY:
@@ -466,7 +481,9 @@ class App:
         elif op == "update_entry":
             db.update_entry(int(b["id"]), b.get("data", {}))
         elif op == "delete_entry":
-            db.delete_entry(int(b["id"]))
+            res["snapshot"] = db.delete_entry(int(b["id"]))
+        elif op == "restore_entry":
+            db.restore_entry(b.get("snapshot") or {})
         elif op == "clear_done":
             db.clear_done(int(b["list_id"]))
         elif op == "snooze":
@@ -558,13 +575,14 @@ class App:
             if not res.get("added"):
                 return web.json_response(res)
         elif op == "assign_barcode":
-            it = db.assign_barcode(b["code"], b["item"].strip(), b.get("product"), b.get("brand"), b.get("qty"))
+            it = db.assign_barcode(b["code"], b["item"].strip(), b.get("product"), b.get("brand"),
+                                   (b.get("qty") or "").strip(), b.get("image"))
             if b.get("category"):
                 db.update_item(it["id"], {"category": b["category"]})
             if b.get("add", True):
                 db.count_scan(b["code"])
-                eid, new = db.add_item(int(b.get("list_id") or db.shop_list_id()), it["name"], None, name, "scan",
-                                       store=b.get("store"))
+                eid, new = db.add_item(int(b.get("list_id") or db.shop_list_id()), it["name"],
+                                       (b.get("qty") or "").strip() or None, name, "scan", store=b.get("store"))
                 res["added"] = new
         elif op == "delete_barcode":
             db.delete_barcode(b["code"])
@@ -588,7 +606,9 @@ class App:
         bc = db.barcode(code)
         if bc:
             db.count_scan(code)
-            eid, new = db.add_item(list_id, bc["name"], None, user, "scan", store=store)
+            ex = db.one("SELECT 1 FROM entries e JOIN items i ON i.id=e.item_id WHERE e.list_id=? AND i.name=? AND e.done=0",
+                        (list_id, bc["name"]))
+            eid, new = db.add_item(list_id, bc["name"], None if ex else bc["qty"], user, "scan", store=store)
             return {"known": True, "name": bc["name"], "added": new, "already": not new}
         if not products.valid_code(code):
             return {"known": False, "invalid": True, "code": code}

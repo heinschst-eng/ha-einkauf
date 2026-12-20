@@ -108,6 +108,7 @@ function render() {
   if (storeTab === null) storeTab = S.me.in_zone ? S.stores[0] : "Alle";
   renderStatus();
   renderPending();
+  if (editingInline() && (view === "list" || view === "projects")) { pendingRender = true; return; }
   if (view === "list") { renderShop(); renderAssist(); }
   if (view === "week") renderWeek();
   if (view === "projects") renderProjects();
@@ -151,58 +152,127 @@ function ensureCatalogDatalist() {
 
 // ---------- Liste
 let openEntry = null;            // hoechstens eine ausgeklappte Zeile
+let pendingRender = false;
+const editingInline = () => !!(document.activeElement && document.activeElement.closest && document.activeElement.closest(".details"));
 function collapseEntry() {           // ohne Neuaufbau, damit der eigentliche Tipp nicht verloren geht
   if (openEntry === null) return;
+  flushInline();
   openEntry = null;
   $$(".entry-wrap.open").forEach((w) => { w.classList.remove("open"); const d = $(".details", w); if (d) d.remove(); });
 }
 
+// Menge/Notiz direkt in der aufgeklappten Zeile
+let inlineDirty = null;          // { id, qty, note }
+async function flushInline() {
+  const d = inlineDirty;
+  inlineDirty = null;
+  if (!d) return;
+  await api({ op: "update_entry", id: d.id, data: { qty: d.qty, note: d.note } });
+  load();
+}
+
 function entryDetails(e, list) {
   const rows = [];
-  if (e.added_by || e.added_at) rows.push(`<div class="det"><span class="ico">👤</span>Angelegt${e.added_by ? ` von <b>${esc(e.added_by)}</b>` : ""}${e.added_at ? `, ${esc(ago(e.added_at))}` : ""}</div>`);
-  if (e.meals) rows.push(`<div class="det"><span class="ico">🍽</span>Für <b>${esc(e.meals)}</b></div>`);
-  rows.push(`<div class="det"><span class="ico">🕒</span>${e.last_ts
+  for (const p of e.products || []) {
+    rows.push(`<div class="prod">${p.image ? `<img src="${esc(p.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="prod-ph">▥</span>`}
+      <div><b>${esc(p.product)}</b><div class="muted">${esc([p.brand, p.qty].filter(Boolean).join(" · "))}</div></div></div>`);
+  }
+  rows.push(`<div class="inline-edit">
+      <input type="text" data-iqty value="${esc(e.qty || "")}" placeholder="Menge" enterkeyhint="done" aria-label="Menge">
+      <input type="text" data-inote value="${esc(e.note || "")}" placeholder="Notiz" enterkeyhint="done" aria-label="Notiz"></div>`);
+  if (e.added_by || e.added_at) rows.push(`<div class="det"><span class="ico">👤</span><span>Angelegt${e.added_by ? ` von <b>${esc(e.added_by)}</b>` : ""}${e.added_at ? `, ${esc(ago(e.added_at))}` : ""}</span></div>`);
+  for (const m of e.meals || []) rows.push(`<div class="det"><span class="ico">🍽</span><b>${esc(m)}</b></div>`);
+  rows.push(`<div class="det"><span class="ico">🕒</span><span>${e.last_ts
     ? `Zuletzt gekauft ${esc(ago(e.last_ts))}${e.last_store ? ` bei ${esc(e.last_store)}` : ""}${e.last_by ? ` (${esc(e.last_by)})` : ""}${e.buys > 1 ? ` · ${e.buys}× insgesamt` : ""}`
-    : "Noch nie gekauft"}</div>`);
-  if (e.note) rows.push(`<div class="det"><span class="ico">📝</span>${esc(e.note)}</div>`);
+    : "Noch nie gekauft"}</span></div>`);
   let move = "";
   if (list.kind === "shop" && S.stores.length > 1) {
     const cur = storeOf(e);
     move = `<div class="det-label">Bei ${esc(cur)} nicht da? Ab zu:</div>
       <div class="chips">${S.stores.filter((x) => x !== cur).map((x) => `<button class="chip move" data-move="${e.id}|${esc(x)}">${esc(x)}</button>`).join("")}</div>`;
   }
-  return `<div class="details" data-details="${e.id}">${rows.join("")}${move}
-    <div class="det-actions"><button class="btn-ghost small" data-editentry="${e.id}">Bearbeiten</button>
-    <button class="btn-ghost small danger" data-delentry="${e.id}">Entfernen</button></div></div>`;
+  return `<div class="details" data-details="${e.id}">
+    <button class="det-more" data-itemsheet="${e.item_id}" aria-label="Artikel bearbeiten">⋯</button>
+    ${rows.join("")}${move}</div>`;
 }
 
 function entryRow(e, opts = {}, list = null) {
   const meta = [];
-  if (e.meals && !e.done) meta.push(`<span class="for">🍽 ${esc(e.meals)}</span>`);
   if (e.note && !e.done) meta.push(esc(e.note));
   if (e.done && e.done_at) meta.push(`${esc(ago(e.done_at))}${e.done_by ? " · " + esc(e.done_by) : ""}`);
   const open = !e.done && openEntry === e.id;
-  return `<div class="entry-wrap ${open ? "open" : ""}"><div class="entry ${e.done ? "done" : ""}" data-id="${e.id}">
+  return `<div class="entry-wrap ${open ? "open" : ""}" data-wrap="${e.id}"><div class="swipe-bg">Entfernen</div><div class="entry ${e.done ? "done" : ""}" data-id="${e.id}">
     <span class="dot" style="background:${catColor(e.category)}"></span>
     <button class="box" data-box="${e.id}" aria-label="${e.done ? "Wieder auf die Liste" : "Abhaken"}">${e.done ? "✓" : ""}</button>
     <div class="main"><div class="name">${esc(e.name)}${e.qty ? `<span class="qty">${esc(e.qty)}</span>` : ""}</div>
       ${meta.length ? `<div class="meta">${meta.join(" · ")}</div>` : ""}</div>
-    ${e.done ? "" : `<button class="edit" data-edit="${e.id}" aria-label="Bearbeiten">⋯</button>`}
   </div>${open && list ? entryDetails(e, list) : ""}</div>`;
+}
+
+async function removeEntry(e) {
+  if (openEntry === e.id) inlineDirty = null;
+  await flushInline();
+  openEntry = null;
+  const r = await api({ op: "delete_entry", id: e.id });
+  vibrate(10);
+  toast(`${e.name} entfernt`, async () => { await api({ op: "restore_entry", snapshot: r.snapshot }); load(); });
+  load();
+}
+
+// Zeile zur Seite wischen = von der Liste nehmen (zaehlt nicht als Kauf)
+let swipedAt = 0;
+function bindSwipe(el, e) {
+  let sx = 0, sy = 0, dx = 0, mode = null, pid = null;
+  const wrap = el.parentElement;
+  el.addEventListener("pointerdown", (ev) => {
+    if (ev.button > 0 || ev.target.closest(".box")) return;
+    sx = ev.clientX; sy = ev.clientY; dx = 0; mode = null; pid = ev.pointerId;
+  });
+  el.addEventListener("pointermove", (ev) => {
+    if (ev.pointerId !== pid) return;
+    const mx = ev.clientX - sx, my = ev.clientY - sy;
+    if (!mode) {
+      if (Math.abs(mx) > 12 && Math.abs(mx) > Math.abs(my) * 1.4) { mode = "x"; el.setPointerCapture(pid); wrap.classList.add("swiping"); }
+      else if (Math.abs(my) > 12) { mode = "y"; }
+    }
+    if (mode === "x") { dx = mx; el.style.transform = `translateX(${dx}px)`; wrap.classList.toggle("far", Math.abs(dx) > el.offsetWidth * 0.33); }
+  });
+  const end = (ev) => {
+    if (ev.pointerId !== pid) return;
+    pid = null;
+    if (mode !== "x") return;
+    swipedAt = Date.now();
+    const w = el.offsetWidth;
+    if (Math.abs(dx) > w * 0.33) {
+      el.style.transition = "transform .18s ease-out";
+      el.style.transform = `translateX(${dx > 0 ? w : -w}px)`;
+      setTimeout(() => { wrap.style.display = "none"; removeEntry(e); }, 170);
+    } else {
+      el.style.transition = "transform .15s";
+      el.style.transform = "";
+      setTimeout(() => { el.style.transition = ""; wrap.classList.remove("swiping", "far"); }, 160);
+    }
+  };
+  el.addEventListener("pointerup", end);
+  el.addEventListener("pointercancel", end);
 }
 
 function bindEntries(root, list) {
   const find = (id) => list.entries.find((x) => x.id === id);
   $$(".entry", root).forEach((el) => {
+    const e0 = find(+el.dataset.id);
+    if (e0 && !e0.done) bindSwipe(el, e0);
     el.onclick = async (ev) => {
+      if (Date.now() - swipedAt < 400) return;
       const id = +el.dataset.id;
       const e = find(id);
       if (!e) return;
-      if (ev.target.closest(".edit")) { openEntry = null; return openEntrySheet(e, list); }
       if (ev.target.closest(".box")) {           // nur der Kreis hakt ab
         vibrate();
         if (e.done) { await api({ op: "readd", id }); toast(`${e.name} wieder auf der Liste`); load(); return; }
         el.classList.add("done", "leaving");
+        if (openEntry === id) inlineDirty = null;
+        await flushInline();
         openEntry = null;
         const store = list.kind === "shop" && storeTab !== "Alle" ? storeTab : null;
         await api({ op: "check", id, store });
@@ -211,23 +281,29 @@ function bindEntries(root, list) {
         return;
       }
       if (e.done) { await api({ op: "readd", id }); toast(`${e.name} wieder auf der Liste`); load(); return; }
+      await flushInline();
       openEntry = openEntry === id ? null : id;   // Zeile: Details auf/zu, andere klappen zu
       render();
     };
   });
+  $$(".details", root).forEach((d) => {
+    const id = +d.dataset.details;
+    const q = $("[data-iqty]", d), n = $("[data-inote]", d);
+    const mark = () => { inlineDirty = { id, qty: q.value.trim(), note: n.value.trim() }; };
+    [q, n].forEach((inp) => {
+      inp.addEventListener("input", mark);
+      inp.addEventListener("change", flushInline);
+      inp.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); inp.blur(); } });
+      inp.addEventListener("blur", () => setTimeout(() => { if (!editingInline() && pendingRender) { pendingRender = false; render(); } }, 50));
+    });
+  });
+  $$("[data-itemsheet]", root).forEach((b) => (b.onclick = async () => { await flushInline(); openEntry = null; openItemSheet(+b.dataset.itemsheet); }));
   $$("[data-move]", root).forEach((b) => (b.onclick = async () => {
     const [id, st] = b.dataset.move.split("|");
+    await flushInline();
     await api({ op: "update_entry", id: +id, data: { store: st } });
     openEntry = null;
     toast(`${find(+id).name} → ${st}`);
-    load();
-  }));
-  $$("[data-editentry]", root).forEach((b) => (b.onclick = () => { openEntry = null; openEntrySheet(find(+b.dataset.editentry), list); }));
-  $$("[data-delentry]", root).forEach((b) => (b.onclick = async () => {
-    const e = find(+b.dataset.delentry);
-    await api({ op: "delete_entry", id: e.id });
-    openEntry = null;
-    toast(`${e.name} entfernt`, async () => { await api({ op: "add_item", name: e.name, qty: e.qty }); load(); });
     load();
   }));
 }
@@ -359,41 +435,6 @@ function renderAssist() {
 }
 
 // ---------- Bearbeiten
-async function openEntrySheet(e, list) {
-  const { item } = await api({ op: "item_detail", item_id: e.item_id });
-  const isShop = list.kind === "shop";
-  const stores = ["", ...S.stores];
-  const rhythm = item.learned_interval ? `Gelernt: etwa ${fmtEvery(item.learned_interval)} (${item.purchases} Käufe)`
-    : item.purchases ? `${item.purchases}× gekauft – Rhythmus wird ab 3 Käufen gelernt` : "Noch nie gekauft";
-  openSheet(`<h3>${esc(e.name)}</h3>
-    <label>Menge</label><input type="text" id="f-qty" value="${esc(e.qty || "")}" placeholder="z. B. 2 oder 500 g">
-    ${e.meals ? `<div class="info">Zusammengerechnet für ${esc(e.meals)}. Änderst du die Menge, bleibt sie fest – auch wenn ein Gericht gelöscht wird.</div>` : ""}
-    <label>Notiz</label><input type="text" id="f-note" value="${esc(e.note || "")}" placeholder="z. B. die Bio-Variante">
-    ${isShop ? `<label>Markt</label><div class="chips" id="f-store">${stores.map((s) => `<button class="chip ${(e.store || "") === s ? "on" : ""}" data-s="${esc(s)}">${s || "egal"}</button>`).join("")}</div>
-    <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="f-remember" ${item.default_store && item.default_store === e.store ? "checked" : ""}> Diesen Artikel immer dort kaufen</label>` : ""}
-    <label>Kategorie</label><select id="f-cat">${S.categories.map((c) => `<option value="${c.id}" ${c.id === item.category ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select>
-    ${isShop ? `<label>Rhythmus</label><div class="info">${rhythm}</div>
-    <input type="number" id="f-int" min="0" step="1" value="${item.interval_days || ""}" placeholder="eigener Rhythmus in Tagen (optional)" style="margin-top:8px">` : ""}
-    <label>Liste</label><select id="f-list">${S.lists.map((l) => `<option value="${l.id}" ${l.id === list.id ? "selected" : ""}>${esc(l.name)}</option>`).join("")}</select>
-    <div class="sheet-actions"><button class="btn-ghost danger" id="f-del">Entfernen</button><button class="btn" id="f-save">Speichern</button></div>`,
-  (sh) => {
-    let store = e.store || "";
-    $$("#f-store .chip", sh).forEach((b) => (b.onclick = () => { store = b.dataset.s; $$("#f-store .chip", sh).forEach((x) => x.classList.toggle("on", x === b)); }));
-    $("#f-del", sh).onclick = async () => { await api({ op: "delete_entry", id: e.id }); closeSheet(); toast(`${e.name} entfernt`); load(); };
-    $("#f-save", sh).onclick = async () => {
-      const data = { qty: $("#f-qty").value.trim(), note: $("#f-note").value.trim() };
-      if (isShop) { data.store = store; data.remember_store = $("#f-remember").checked; }
-      const nl = +$("#f-list").value;
-      if (nl !== list.id) data.list_id = nl;
-      await api({ op: "update_entry", id: e.id, data });
-      const idata = { category: $("#f-cat").value };
-      if (isShop) idata.interval_days = $("#f-int").value;
-      await api({ op: "update_item", item_id: e.item_id, data: idata });
-      closeSheet(); load();
-    };
-  });
-}
-
 async function openItemSheet(itemId) {
   const { item } = await api({ op: "item_detail", item_id: itemId });
   const rhythm = item.learned_interval ? `Gelernt: etwa ${fmtEvery(item.learned_interval)} (${item.purchases} Käufe)`
@@ -406,10 +447,17 @@ async function openItemSheet(itemId) {
     <label>Rhythmus</label><div class="info">${rhythm}</div>
     <input type="number" id="i-int" min="0" step="1" value="${item.interval_days || ""}" placeholder="eigener Rhythmus in Tagen (optional)" style="margin-top:8px">
     <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="i-pin" ${item.pinned ? "checked" : ""}> Stammartikel (immer in der Schnellauswahl)</label>
+    ${item.barcodes && item.barcodes.length ? `<label>Barcodes</label>${item.barcodes.map((b) => `<div class="tag-row"><div class="txt"><b>${esc(b.product || b.code)}</b>
+      <small>${esc([b.brand, b.qty, b.code].filter(Boolean).join(" · "))}</small></div>
+      <button class="btn-ghost danger" data-ibc="${esc(b.code)}">✕</button></div>`).join("")}` : ""}
     <div class="sheet-actions"><button class="btn-ghost danger" id="i-del">Artikel löschen</button><button class="btn" id="i-save">Speichern</button></div>`,
   (sh) => {
     let store = item.default_store || "";
     $$("#i-store .chip", sh).forEach((b) => (b.onclick = () => { store = b.dataset.s; $$("#i-store .chip", sh).forEach((x) => x.classList.toggle("on", x === b)); }));
+    $$("[data-ibc]", sh).forEach((x) => (x.onclick = async () => {
+      if (!(await ask("Barcode löschen?", "Beim nächsten Scan fragt die App wieder, was es ist."))) return;
+      await api({ op: "delete_barcode", code: x.dataset.ibc }); x.closest(".tag-row").remove(); load();
+    }));
     $("#i-save", sh).onclick = async () => {
       await api({ op: "update_item", item_id: item.id, data: { name: $("#i-name").value.trim() || item.name, category: $("#i-cat").value,
         default_store: store || null, interval_days: $("#i-int").value, pinned: $("#i-pin").checked ? 1 : 0 } });
@@ -1101,6 +1149,8 @@ function openBarcodeSheet(r, tgt) {
     <input type="text" id="b-name" value="${esc(suggest)}" autocomplete="off" placeholder="z. B. Milch">
     ${cands.length || info ? `<div class="chips" style="margin-top:8px">${[...new Set([...cands, info && info.name].filter(Boolean))].map((c) =>
       `<button class="chip ${c === suggest ? "on" : ""}" data-n="${esc(c)}">${esc(c)}</button>`).join("")}</div>` : ""}
+    <label>Menge pro Packung</label>
+    <input type="text" id="b-qty" value="${esc(info && info.qty || "")}" autocomplete="off" placeholder="z. B. 200 g (optional)">
     <label>Kategorie</label><select id="b-cat">${S.categories.map((c) => `<option value="${c.id}" ${c.id === r.category ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select>
     <div class="info" style="margin-top:12px">Tipp: allgemein benennen („Milch“ statt Markenname), dann landen alle Sorten auf demselben Artikel.</div>
     <div class="sheet-actions"><button class="btn-ghost" id="b-cancel">Abbrechen</button>
@@ -1119,7 +1169,8 @@ function openBarcodeSheet(r, tgt) {
       if (!item) return nameEl.focus();
       const k = known(item);
       const res = await api({ op: "assign_barcode", code: r.code, item, list_id: tgt.listId, store: tgt.store,
-        product: info && info.product, brand: info && info.brand, qty: info && info.qty, category: k ? null : $("#b-cat", sh).value });
+        product: info && info.product, brand: info && info.brand, image: info && info.image, qty: $("#b-qty", sh).value.trim(),
+        category: k ? null : $("#b-cat", sh).value });
       closeSheet();
       toast(res.added ? `${item} hinzugefügt` : `${item} steht schon drauf`);
       await load();

@@ -317,3 +317,28 @@ a.small { color: var(--accent); display: inline-block; margin-top: 8px; text-dec
 .scan-head img { width:56px; height:56px; object-fit:contain; border-radius:10px; background:#fff; }
 .scan-head .muted { font-size:13px; }
 #barcode-list .tag-row small { word-break: break-all; }
+
+/* 0.7: Wischen, Inline-Bearbeitung, Produktdaten */
+.entry-wrap { position: relative; overflow: hidden; }
+.entry { touch-action: pan-y; position: relative; z-index: 1; background: var(--card); }
+.entry-wrap.open .entry { background: transparent; }
+.swipe-bg { position: absolute; inset: 0; display: none; align-items: center; justify-content: space-between; padding: 0 22px;
+  background: var(--line); color: var(--muted); font-size: 14px; font-weight: 600; }
+.swipe-bg::after { content: "Entfernen"; }
+.entry-wrap.swiping .swipe-bg { display: flex; }
+.entry-wrap.far .swipe-bg { background: var(--danger); color: #fff; }
+.details { position: relative; padding-right: 48px; }
+.det-more { position: absolute; top: -48px; right: 4px; width: 44px; height: 44px; border: 0; background: transparent;
+  color: var(--muted); font-size: 22px; line-height: 1; cursor: pointer; border-radius: 50%; }
+.det-more:active { background: var(--accent-soft); }
+.prod { display: flex; gap: 12px; align-items: center; margin: 2px 0 10px; }
+.prod img, .prod-ph { width: 48px; height: 48px; object-fit: contain; border-radius: 10px; background: #fff; flex: none; }
+.prod-ph { display: grid; place-items: center; background: var(--line); color: var(--muted); }
+.prod .muted { font-size: 13px; }
+.inline-edit { display: flex; gap: 8px; margin: 2px 0 8px; }
+.inline-edit input { min-width: 0; padding: 9px 12px; font-size: 16px; border-radius: 10px; }
+.inline-edit input[data-iqty] { flex: 0 0 34%; }
+.inline-edit input[data-inote] { flex: 1; }
+.details { z-index: 2; }
+.inline-edit input { background: var(--bg); border: 1px solid var(--line); outline: none; height: 40px; }
+.inline-edit input:focus { border-color: var(--accent); }

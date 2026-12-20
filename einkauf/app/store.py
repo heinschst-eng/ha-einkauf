@@ -153,6 +153,9 @@ class Store:
         for col, typ in (("url", "TEXT"), ("image", "TEXT"), ("servings", "INTEGER"), ("short", "TEXT")):
             if col not in cols:
                 self.db.execute(f"ALTER TABLE dishes ADD COLUMN {col} {typ}")
+        bcols = {r[1] for r in self.db.execute("PRAGMA table_info(barcodes)").fetchall()}
+        if "image" not in bcols:
+            self.db.execute("ALTER TABLE barcodes ADD COLUMN image TEXT")
         ecols = {r[1] for r in self.db.execute("PRAGMA table_info(entries)").fetchall()}
         if "qty_fixed" not in ecols:
             self.db.execute("ALTER TABLE entries ADD COLUMN qty_fixed INTEGER DEFAULT 0")
@@ -401,8 +404,22 @@ class Store:
             self.x("UPDATE entries SET list_id=? WHERE id=?", (int(data["list_id"]), entry_id))
 
     def delete_entry(self, entry_id):
+        """Entfernt ohne Kauf. Gibt den alten Stand zurueck, damit 'Rueckgaengig' alles wiederherstellt."""
+        snap = {"entry": self.one("SELECT * FROM entries WHERE id=?", (entry_id,)),
+                "parts": self.q("SELECT * FROM entry_parts WHERE entry_id=?", (entry_id,))}
         self.x("DELETE FROM entry_parts WHERE entry_id=?", (entry_id,))
         self.x("DELETE FROM entries WHERE id=?", (entry_id,))
+        return snap if snap["entry"] else None
+
+    def restore_entry(self, snap):
+        e = snap.get("entry") or {}
+        if not e.get("id") or self.one("SELECT 1 FROM entries WHERE id=?", (e["id"],)):
+            return
+        cols = [c for c in e if c in {r[1] for r in self.db.execute("PRAGMA table_info(entries)").fetchall()}]
+        self.x(f"INSERT INTO entries({','.join(cols)}) VALUES({','.join('?' * len(cols))})", [e[c] for c in cols])
+        for p in snap.get("parts") or []:
+            self.x("INSERT INTO entry_parts(entry_id,src,label,qty) VALUES(?,?,?,?)",
+                   (e["id"], p["src"], p["label"], p["qty"]))
 
     def check(self, entry_id, user, user_store, in_zone):
         """Abhaken. user_store: Markt, in dem der Nutzer gerade einkauft (oder None)."""
@@ -759,14 +776,25 @@ class Store:
         return self.q("""SELECT b.code, b.product, b.brand, b.qty, b.scans, i.name item, i.id item_id
                          FROM barcodes b JOIN items i ON i.id=b.item_id ORDER BY i.name COLLATE NOCASE, b.product""")
 
-    def assign_barcode(self, code, item_name, product=None, brand=None, qty=None):
+    def assign_barcode(self, code, item_name, product=None, brand=None, qty=None, image=None):
         it = self.get_or_create_item(item_name)
-        self.x("""INSERT INTO barcodes(code,item_id,product,brand,qty,created) VALUES(?,?,?,?,?,?)
+        self.x("""INSERT INTO barcodes(code,item_id,product,brand,qty,image,created) VALUES(?,?,?,?,?,?,?)
                   ON CONFLICT(code) DO UPDATE SET item_id=excluded.item_id,
                     product=COALESCE(excluded.product, product), brand=COALESCE(excluded.brand, brand),
-                    qty=COALESCE(excluded.qty, qty)""",
-               (code, it["id"], product, brand, qty, time.time()))
+                    qty=excluded.qty, image=COALESCE(excluded.image, image)""",
+               (code, it["id"], product, brand, qty or None, image, time.time()))
         return it
+
+    def products_for(self, item_ids):
+        if not item_ids:
+            return {}
+        ph = ",".join("?" * len(item_ids))
+        out = {}
+        for r in self.q(f"""SELECT item_id, code, product, brand, qty, NULLIF(image,'') image FROM barcodes
+                           WHERE item_id IN ({ph}) AND product IS NOT NULL ORDER BY scans DESC, created DESC""",
+                        list(item_ids)):
+            out.setdefault(r.pop("item_id"), []).append(r)
+        return out
 
     def count_scan(self, code):
         self.x("UPDATE barcodes SET scans=scans+1 WHERE code=?", (code,))
@@ -811,12 +839,14 @@ class Store:
         for r in rows:
             li = (r.pop("last_info") or "").split("\x1f")
             r["last_store"], r["last_by"] = (li[0] or None, li[1] or None) if len(li) == 2 else (None, None)
-            if r["meals"]:
-                seen = []
-                for x in r["meals"].split("\x1f"):
-                    if x and x not in seen:
-                        seen.append(x)
-                r["meals"] = ", ".join(seen) or None
+            seen = []
+            for x in (r["meals"] or "").split("\x1f"):
+                if x and x not in seen:
+                    seen.append(x)
+            r["meals"] = seen
+        prods = self.products_for({r["item_id"] for r in rows if not r["done"]})
+        for r in rows:
+            r["products"] = prods.get(r["item_id"], [])
         return rows
 
     def open_summary(self):
@@ -840,6 +870,8 @@ class Store:
         interval, last, n = self.rhythm(item_id, it["interval_days"])
         it.update({"learned_interval": round(interval, 1) if interval and n >= MIN_PURCHASES else None,
                    "last_purchase": last, "purchases": n})
+        it["barcodes"] = self.q("SELECT code, product, brand, qty FROM barcodes WHERE item_id=? ORDER BY scans DESC",
+                                (item_id,))
         return it
 
     def categories(self):

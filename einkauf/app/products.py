@@ -4,6 +4,8 @@ import re
 
 import aiohttp
 
+import qty as Q
+
 UA = "HomeAssistant-Einkaufsliste/0.6 (private Home-Assistant-Installation)"
 SOURCES = [
     "https://world.openfoodfacts.org",
@@ -56,9 +58,23 @@ async def lookup(code: str):
                 "product": full or generic,
                 "name": _clean(generic or full, p.get("brands")) or full or generic,
                 "brand": brand,
-                "qty": (p.get("quantity") or "").strip(),
+                "qty": pack_qty(p.get("quantity") or ""),
                 "image": p.get("image_front_small_url"),
                 "cats": [c.split(":", 1)[-1].replace("-", " ") for c in (p.get("categories_tags") or [])
                          if c.startswith(("de:", "en:"))][-6:],
             }
     return None
+
+
+def pack_qty(raw: str) -> str:
+    """'200g' -> '200 g', '400 g e' -> '400 g', '1 l' -> '1 l'; Mehrfachpackungen bleiben lesbar."""
+    s = re.sub(r"\s*(℮|\be\b)\s*$", "", (raw or "").strip(), flags=re.I).strip()
+    if not s:
+        return ""
+    p = Q.parse(s)
+    if p:
+        return Q.fmt(*p)
+    m = re.fullmatch(r"(\d+)\s*[x×]\s*(.+)", s, re.I)
+    if m and Q.parse(m.group(2)):
+        return f"{m.group(1)} × {Q.fmt(*Q.parse(m.group(2)))}"
+    return s[:20]

@@ -1,3 +1,9 @@
+## 0.7.0
+- Zeile zur Seite wischen: Artikel fällt von der Liste, zählt nicht als Kauf (mit Rückgängig)
+- Aufgeklappt: Menge und Notiz direkt bearbeiten, ⋯ öffnet die Stammdaten, Gerichte untereinander, Produktdaten mit Bild
+- In der Zeile steht die Notiz statt des Gerichts; ⋯, Bearbeiten und Entfernen entfallen
+- Barcodes: Packungsgröße wird übernommen und als Menge eingetragen; Stammdaten zeigen zugeordnete Barcodes
+
 ## 0.6.0
 - Barcode-Scanner (nutzt den Scanner der Home-Assistant-App): bekannte Codes landen sofort auf der Liste, mehrere nacheinander möglich
 - Unbekannte Codes: Produktdaten aus Open Food Facts, Zuordnung zu einem Artikel wird gemerkt
