@@ -1,3 +1,8 @@
+## 0.10.0
+- Stammdaten: Barcode, QR-Etikett und NFC-Tag direkt am Artikel hinzufügen, anzeigen und löschen
+- Barcode scannen oder eintippen; schon vergebene Codes lassen sich umhängen
+- NFC: Tag ans Handy halten, er wird sofort diesem Artikel zugeordnet
+
 ## 0.9.0
 - Vorschläge klappen direkt unter dem Eingabefeld auf, egal wie weit gescrollt ist
 - Artikel schon auf der Liste (oder ähnlicher): Vorschlag „ansehen“ springt hin und klappt ihn auf

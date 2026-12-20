@@ -379,3 +379,8 @@ a.small { color: var(--accent); display: inline-block; margin-top: 8px; text-dec
 .autocomplete .ac-label { font-size: 12px; color: var(--muted); padding: 6px 4px 0; text-transform: uppercase; letter-spacing: .04em; }
 .entry-wrap.flash { animation: flash 1.2s ease-out; }
 @keyframes flash { 0% { background: var(--accent-soft); } 30% { background: color-mix(in srgb, var(--accent) 35%, transparent); } 100% { background: var(--accent-soft); } }
+
+/* 0.10: Codes in den Stammdaten */
+.code-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.code-actions .btn-ghost { box-shadow: none; border: 1.5px solid var(--line); background: transparent; padding: 9px 12px; color: var(--accent); }
+.tag-row .code-ico { width: 22px; text-align: center; color: var(--muted); flex: none; }

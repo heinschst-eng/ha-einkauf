@@ -941,6 +941,7 @@ class Store:
         it.update(self.pack_form(it))
         it["barcodes"] = self.q("SELECT code, product, brand, qty FROM barcodes WHERE item_id=? ORDER BY scans DESC",
                                 (item_id,))
+        it["tags"] = self.q("SELECT tag_id FROM tags WHERE item_id=? ORDER BY created", (item_id,))
         return it
 
     def categories(self):

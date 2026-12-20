@@ -115,6 +115,7 @@ class App:
         self.enter_ts = {}          # person -> Zeitpunkt der Ankunft
         self.last_enter_push = {}
         self.tag_learn_until = 0
+        self.tag_learn_item = None      # NFC direkt fuer einen Artikel anlernen (aus den Stammdaten)
         self.pending_tag = None
         self._publish_task = None
 
@@ -311,6 +312,15 @@ class App:
             svc = "mobile_app_" + slug(await self.ha.device_name(device_id) or "")
             if svc not in (self.ha.services or {}).get("notify", {}):
                 svc = None
+        if self.tag_learn_item and time.time() < self.tag_learn_until:
+            item = self.tag_learn_item
+            self.tag_learn_item, self.tag_learn_until = None, 0
+            self.db.assign_tag(tag_id, item)
+            if self.pending_tag and self.pending_tag["tag_id"] == tag_id:
+                self.pending_tag = None
+            await self.changed()
+            await self.ha.notify(svc, item, "NFC-Tag gespeichert", tag="einkauf_nfc", timeout=8)
+            return
         if t:
             _, created = self.db.add_item(t["list_id"] or self.db.shop_list_id(), t["name"], None, who, source="nfc")
             await self.changed()
@@ -567,6 +577,8 @@ class App:
             return web.json_response({"ok": True, "recipe": rec})
         elif op == "tag_learn":
             self.tag_learn_until = time.time() + 120 if b.get("on", True) else 0
+            it = db.one("SELECT name FROM items WHERE id=?", (int(b["item_id"]),)) if b.get("item_id") else None
+            self.tag_learn_item = it["name"] if it and b.get("on", True) else None
         elif op == "assign_tag":
             db.assign_tag(b["tag_id"], b["item"], b.get("list_id"))
             if self.pending_tag and self.pending_tag["tag_id"] == b["tag_id"]:
@@ -597,6 +609,27 @@ class App:
                                        None if it["pack_amount"] is not None else (b.get("qty") or "").strip() or None,
                                        name, "scan", store=b.get("store"))
                 res["added"] = new
+        elif op == "link_barcode":
+            code = str(b.get("code", "")).strip()
+            if not products.valid_code(code):
+                return web.json_response({"ok": False, "error": "Das ist keine gültige Barcode-Nummer."})
+            it = db.one("SELECT * FROM items WHERE id=?", (int(b["item_id"]),))
+            old = db.barcode(code)
+            if old and old["item_id"] != it["id"] and not b.get("force"):
+                return web.json_response({"ok": True, "conflict": old["name"]})
+            info = None
+            if not (old and old["product"]):
+                try:
+                    info = await products.lookup(code)
+                except Exception:  # noqa: BLE001
+                    info = None
+            info = info or {}
+            db.assign_barcode(code, it["name"], info.get("product"), info.get("brand"),
+                              info.get("qty") or (old["qty"] if old else None), info.get("image"))
+            pq = qtymod.parse(info.get("qty") or "")
+            if it["pack_amount"] is None and pq and pq[0] > 0:
+                db.set_pack(it["id"], pq[0], pq[1] or "Stück")
+            res["product"] = info.get("product") or (old["product"] if old else None)
         elif op == "delete_barcode":
             db.delete_barcode(b["code"])
         elif op == "dismiss_pending_tag":

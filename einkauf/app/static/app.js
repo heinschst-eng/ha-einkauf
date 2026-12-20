@@ -567,17 +567,26 @@ async function openItemSheet(itemId) {
     <label>Rhythmus</label><div class="info">${rhythm}</div>
     <input type="number" id="i-int" min="0" step="1" value="${item.interval_days || ""}" placeholder="eigener Rhythmus in Tagen (optional)" style="margin-top:8px">
     <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="i-pin" ${item.pinned ? "checked" : ""}> Stammartikel (immer in der Schnellauswahl)</label>
-    ${item.barcodes && item.barcodes.length ? `<label>Barcodes</label>${item.barcodes.map((b) => `<div class="tag-row"><div class="txt"><b>${esc(b.product || b.code)}</b>
-      <small>${esc([b.brand, b.qty, b.code].filter(Boolean).join(" · "))}</small></div>
-      <button class="btn-ghost danger" data-ibc="${esc(b.code)}">✕</button></div>`).join("")}` : ""}
+    <label>Barcode, QR-Code &amp; NFC</label>
+    <div id="i-codes" data-item="${item.id}">${codesHtml(item)}</div>
+    <div class="code-actions">
+      <button class="btn-ghost" id="i-scan">${BARCODE_SVG} Barcode</button>
+      <button class="btn-ghost" id="i-qr">▦ QR-Etikett</button>
+      <button class="btn-ghost" id="i-nfc">📶 NFC</button>
+    </div>
     <div class="sheet-actions"><button class="btn-ghost danger" id="i-del">Artikel löschen</button><button class="btn" id="i-save">Speichern</button></div>`,
   (sh) => {
     let store = item.default_store || "";
     $$("#i-store .chip", sh).forEach((b) => (b.onclick = () => { store = b.dataset.s; $$("#i-store .chip", sh).forEach((x) => x.classList.toggle("on", x === b)); }));
-    $$("[data-ibc]", sh).forEach((x) => (x.onclick = async () => {
-      if (!(await ask("Barcode löschen?", "Beim nächsten Scan fragt die App wieder, was es ist."))) return;
-      await api({ op: "delete_barcode", code: x.dataset.ibc }); x.closest(".tag-row").remove(); load();
-    }));
+    bindCodes(sh, item);
+    const tgt = { id: item.id, name: item.name };
+    $("#i-scan", sh).onclick = () => startScan(tgt);
+    $("#i-qr", sh).onclick = async () => {
+      const r = await api({ op: "new_qr_tag", item: item.name });
+      await load();
+      showQr(r.tag_id, item.name);
+    };
+    $("#i-nfc", sh).onclick = () => learnNfcFor(item, $("#i-nfc", sh));
     const getPack = bindPackFields(sh, "i");
     $("#i-save", sh).onclick = async () => {
       const pk = getPack();
@@ -592,6 +601,81 @@ async function openItemSheet(itemId) {
       await api({ op: "delete_item", item_id: item.id }); closeSheet(); load();
     };
   });
+}
+
+// ---------- Codes in den Stammdaten
+const BARCODE_SVG = `<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true" style="vertical-align:-3px"><path d="M2 5h2v14H2zm3 0h1v14H5zm2 0h3v14H7zm4 0h1v14h-1zm3 0h2v14h-2zm3 0h1v14h-1zm2 0h3v14h-3z"/></svg>`;
+function codesHtml(item) {
+  const rows = [];
+  for (const b of item.barcodes || []) rows.push(`<div class="tag-row"><span class="code-ico">${BARCODE_SVG}</span><div class="txt"><b>${esc(b.product || "Barcode")}</b>
+      <small>${esc([b.brand, b.qty, b.code].filter(Boolean).join(" · "))}</small></div>
+      <button class="btn-ghost danger" data-ibc="${esc(b.code)}" aria-label="Barcode löschen">✕</button></div>`);
+  for (const t of item.tags || []) {
+    const qr = t.tag_id.startsWith("einkauf-");
+    rows.push(`<div class="tag-row"><span class="code-ico">${qr ? "▦" : "📶"}</span><div class="txt"><b>${qr ? "QR-Etikett" : "NFC-Tag"}</b>
+      <small>${esc(t.tag_id)}</small></div>
+      ${qr ? `<button class="btn-ghost" data-iqr="${esc(t.tag_id)}">QR</button>` : ""}
+      <button class="btn-ghost danger" data-itag="${esc(t.tag_id)}" aria-label="Tag löschen">✕</button></div>`);
+  }
+  return rows.length ? rows.join("") : `<p class="muted" style="margin:4px 0">Noch nichts hinterlegt.</p>`;
+}
+function bindCodes(sh, item) {
+  $$("[data-ibc]", sh).forEach((x) => (x.onclick = async () => {
+    if (!(await ask("Barcode löschen?", "Beim nächsten Scan fragt die App wieder, was es ist."))) return;
+    await api({ op: "delete_barcode", code: x.dataset.ibc }); refreshCodes(item.id); load();
+  }));
+  $$("[data-itag]", sh).forEach((x) => (x.onclick = async () => {
+    if (!(await ask("Tag löschen?", "Beim Scannen kommt dann nichts mehr auf die Liste."))) return;
+    await api({ op: "delete_tag", tag_id: x.dataset.itag }); refreshCodes(item.id); load();
+  }));
+  $$("[data-iqr]", sh).forEach((x) => (x.onclick = () => showQr(x.dataset.iqr, item.name)));
+}
+async function refreshCodes(itemId) {
+  const box = $("#i-codes");
+  if (!box || $("#sheet").hidden || +box.dataset.item !== itemId) return null;
+  const { item } = await api({ op: "item_detail", item_id: itemId });
+  box.innerHTML = codesHtml(item);
+  bindCodes($("#sheet"), item);
+  const u = $("#i-unit"), a = $("#i-amt");      // Packungsgroesse aus dem Barcode uebernommen
+  if (u && a && u.value === "" && item.pack_unit_ui) { u.value = item.pack_unit_ui; a.value = item.pack_amount_ui; a.disabled = false; }
+  return item;
+}
+async function linkCode(code, it, force = false) {
+  const tag = code.match(/home-assistant\.io\/tag\/([\w-]+)/);
+  if (tag) {                     // eigenes QR-Etikett / HA-Tag einem Artikel zuordnen
+    await api({ op: "assign_tag", tag_id: tag[1], item: it.name });
+    toast(`Code gehört jetzt zu ${it.name}`);
+  } else {
+    const r = await api({ op: "link_barcode", code, item_id: it.id, force });
+    if (!r.ok) return toast(r.error || "Barcode nicht gespeichert");
+    if (r.conflict) {
+      if (await ask("Barcode schon vergeben", `Der Code gehört bisher zu ${r.conflict}. Zu ${it.name} umhängen?`, "Umhängen"))
+        return linkCode(code, it, true);
+      return;
+    }
+    toast(r.product ? `${r.product} → ${it.name}` : `Barcode für ${it.name} gespeichert`);
+  }
+  vibrate(15);
+  await load();
+  refreshCodes(it.id);
+}
+let nfcPoll = null;
+async function learnNfcFor(item, btn) {
+  const before = ((await api({ op: "item_detail", item_id: item.id })).item.tags || []).length;
+  await api({ op: "tag_learn", on: true, item_id: item.id });
+  toast("Jetzt den NFC-Tag ans Handy halten");
+  let left = 120;
+  clearInterval(nfcPoll);
+  const stop = () => { clearInterval(nfcPoll); nfcPoll = null; if (btn.isConnected) btn.textContent = "📶 NFC"; };
+  btn.textContent = `📶 Tag scannen … ${left}`;
+  nfcPoll = setInterval(async () => {
+    left -= 2;
+    if (!btn.isConnected || $("#sheet").hidden) { stop(); api({ op: "tag_learn", on: false }); return; }
+    if (left <= 0) { stop(); return; }
+    btn.textContent = `📶 Tag scannen … ${left}`;
+    const it = await refreshCodes(item.id);
+    if (it && (it.tags || []).length > before) { stop(); vibrate(20); toast(`NFC-Tag für ${item.name} gespeichert`); }
+  }, 2000);
 }
 
 // ---------- Woche
@@ -1193,12 +1277,13 @@ function scanTarget() {
   if (view === "projects" && projectId) return { listId: projectId, store: null };
   return { listId: S.shop_list_id, store: storeTab && storeTab !== "Alle" ? storeTab : null };
 }
-function startScan() {
+function startScan(assign) {
+  if (assign && assign.type) assign = null;     // Klick-Ereignis statt Artikel
   const ext = haExternal();
   const tgt = scanTarget();
-  if (!ext) return manualCode(tgt);
+  if (!ext) return assign ? manualLink(assign) : manualCode(tgt);
   const pw = window.parent;
-  scanCtx = { ...tgt, ext, last: null, lastT: 0, orig: pw.externalBus };
+  scanCtx = { ...tgt, assign, ext, last: null, lastT: 0, orig: pw.externalBus };
   pw.externalBus = (msg) => {
     if (scanCtx && msg && msg.type === "command" && /^bar_code\//.test(msg.command)) {
       try { ext.fireMessage({ id: msg.id, type: "result", success: true, result: null }); } catch (e) {}
@@ -1208,7 +1293,8 @@ function startScan() {
     return scanCtx && scanCtx.orig ? scanCtx.orig(msg) : undefined;
   };
   ext.fireMessage({ type: "bar_code/scan", payload: {
-    title: "Barcode scannen", description: "Packung vor die Kamera halten – du kannst mehrere nacheinander scannen.",
+    title: assign ? `Code für ${assign.name}` : "Barcode scannen",
+    description: assign ? "Barcode oder QR-Code vor die Kamera halten." : "Packung vor die Kamera halten – du kannst mehrere nacheinander scannen.",
     alternative_option_label: "Nummer eintippen" } });
 }
 function stopScan(close = true) {
@@ -1222,13 +1308,14 @@ async function onNativeScan(msg) {
   const ctx = scanCtx;
   if (msg.command === "bar_code/aborted") {
     stopScan(false);
-    if (msg.payload && msg.payload.reason === "alternative_options") manualCode(ctx);
+    if (msg.payload && msg.payload.reason === "alternative_options") (ctx.assign ? manualLink(ctx.assign) : manualCode(ctx));
     load();
     return;
   }
   const code = String(msg.payload && msg.payload.rawValue || "").trim();
   if (!code || (code === ctx.last && Date.now() - ctx.lastT < 4000)) return;
   ctx.last = code; ctx.lastT = Date.now();
+  if (ctx.assign) { stopScan(true); return linkCode(code, ctx.assign); }
   const r = await handleCode(code, ctx, true);
   if (r === "notified") return;
   stopScan(true);
@@ -1255,6 +1342,10 @@ async function handleCode(code, tgt, native = false) {
   if (native) stopScan(true);
   openBarcodeSheet(r, tgt);
   return "sheet";
+}
+async function manualLink(it) {
+  const v = await dialog({ title: `Barcode für ${it.name}`, text: "Die Ziffern unter dem Strichcode eintippen.", input: "", ok: "Speichern" });
+  if (v) linkCode(v.replace(/\s+/g, ""), it);
 }
 async function manualCode(tgt) {
   const v = await dialog({ title: "Barcode-Nummer", text: "Die Ziffern unter dem Strichcode eintippen.", input: "", ok: "Suchen" });
