@@ -24,6 +24,10 @@ from store import DONE_KEEP, Store, is_staple
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("einkauf")
+# Kennung der ausgelieferten Oberflaeche: aendert sie sich (Update), laedt die offene App neu
+import hashlib as _hl
+ASSET_VERSION = _hl.md5(b"".join((Path(__file__).parent / "static" / f).read_bytes()
+                                 for f in ("index.html", "app.js", "style.css"))).hexdigest()[:10]
 
 BASE = Path(__file__).parent
 DATA = Path(os.environ.get("DATA_DIR", "/data"))
@@ -468,6 +472,7 @@ class App:
             "pack_units": qtymod.PACK_UNITS,
             "pending_tag": self.pending_tag if self.pending_tag and time.time() - self.pending_tag["ts"] < 900 else None,
             "tag_learn": max(0, int(self.tag_learn_until - time.time())),
+            "asset_version": ASSET_VERSION,
         })
 
     async def api(self, request):

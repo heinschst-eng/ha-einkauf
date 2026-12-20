@@ -26,12 +26,15 @@ async function api(body) {
   if (!r.ok) { toast("Fehler: " + (await r.text())); throw new Error(r.status); }
   return r.json();
 }
-let loading = null, again = false;
+let loading = null, again = false, bootVersion = null;
 async function load() {
   if (loading) { again = true; return loading; }
   loading = (async () => {
     const r = await fetch(`api/state?week=${weekOffset}`, { cache: "no-store" });
     S = await r.json();
+    if (bootVersion === null) bootVersion = S.asset_version;
+    else if (S.asset_version && S.asset_version !== bootVersion && !editingInline() && $("#sheet").hidden
+             && document.activeElement !== addInput) { location.reload(); return; }   // neue Version eingespielt
     render();
   })();
   try { await loading; } finally { loading = null; if (again) { again = false; load(); } }

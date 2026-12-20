@@ -1,3 +1,6 @@
+## 0.10.2
+- Offene App lädt sich nach einem Update automatisch neu (kein altes Aussehen mehr)
+
 ## 0.10.1
 - Mehr: Bereiche „NFC-Tags & QR-Codes“ und „Barcodes“ entfernt – alles in den Stammdaten des Artikels
 
