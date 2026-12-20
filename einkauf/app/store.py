@@ -222,6 +222,11 @@ class Store:
         for col, typ in (("website", "TEXT"), ("logo_type", "TEXT"), ("logo_ver", "INTEGER"), ("logo_tried", "INTEGER")):
             if col not in scols:
                 self.db.execute(f"ALTER TABLE stores ADD COLUMN {col} {typ}")
+        if not self.db.execute("SELECT 1 FROM settings WHERE key='logos_v2'").fetchone():
+            # kleine Seitensymbole (ico) einmal neu holen, jetzt in groesserer Aufloesung
+            self.db.execute("UPDATE stores SET logo_tried=NULL, logo_ver=NULL, logo_type=NULL WHERE logo_type LIKE '%icon%'")
+            self.db.execute("UPDATE stores SET logo_tried=NULL WHERE logo_ver IS NULL")
+            self.db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('logos_v2','1')")
         icols = {r[1] for r in self.db.execute("PRAGMA table_info(items)").fetchall()}
         if "pack_amount" not in icols:
             self.db.execute("ALTER TABLE items ADD COLUMN pack_amount REAL")

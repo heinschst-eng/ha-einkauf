@@ -1,5 +1,5 @@
 name: Einkaufsliste
-version: "0.13.0"
+version: "0.13.1"
 slug: einkauf
 description: Intelligente Einkaufsliste – lernt Rhythmus und Laufweg, Geofence-Popup, NFC/QR, Wochenplan, Projektlisten
 arch:

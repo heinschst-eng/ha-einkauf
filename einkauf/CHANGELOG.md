@@ -1,3 +1,6 @@
+## 0.13.1
+- Logos in höherer Auflösung (Web-Manifest, Apple-Touch-Symbol); kleine Symbole werden einmal neu geholt
+
 ## 0.13.0
 - Märkte-Reiter zeigen Logos mit Anzahl als blauem Punkt
 - Logos werden automatisch von der Webseite des Markts geholt (bekannte Ketten oder OpenStreetMap an der Zone); in der Marktverwaltung Webseite ändern oder eigenes Bild wählen
