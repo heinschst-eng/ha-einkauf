@@ -5,8 +5,10 @@ import logging
 import os
 import re
 import secrets
+import re as _re
 import shutil
 import sqlite3
+import tarfile
 import time
 from pathlib import Path
 
@@ -26,6 +28,37 @@ OPTIONS_FILE = DATA / "options.json"
 SHARE = Path(os.environ.get("SHARE_DIR", "/share/einkauf"))
 SNAPSHOT = SHARE / "einkauf-sicherung.db"
 SNAPSHOT_EVERY = 6 * 3600
+BACKUP_DIR = Path(os.environ.get("BACKUP_DIR", "/backup"))
+
+
+def import_from_ha_backup(target):
+    """Neueste unverschluesselte HA-Sicherung suchen, die eine Einkaufslisten-App enthaelt,
+    und deren Datenbank uebernehmen (Umzug von der lokalen auf die GitHub-Version)."""
+    try:
+        tars = sorted(BACKUP_DIR.glob("*.tar"), key=lambda p: p.stat().st_mtime, reverse=True)
+    except OSError:
+        return False
+    for tp in tars:
+        try:
+            with tarfile.open(tp) as outer:
+                for m in outer.getmembers():
+                    if not _re.search(r"(^|/)[^/]*_einkauf\.tar(\.gz)?$", m.name):
+                        continue
+                    f = outer.extractfile(m)
+                    try:
+                        with tarfile.open(fileobj=f, mode="r:*") as inner:
+                            for im in inner.getmembers():
+                                if im.isfile() and im.name.rstrip("/").endswith("einkauf.db"):
+                                    data = inner.extractfile(im).read()
+                                    if data[:16] == b"SQLite format 3\x00":
+                                        target.write_bytes(data)
+                                        log.info("Daten aus Home-Assistant-Sicherung %s (%s) uebernommen", tp.name, m.name)
+                                        return True
+                    except (tarfile.TarError, OSError, EOFError):
+                        continue   # verschluesselt oder beschaedigt
+        except (tarfile.TarError, OSError):
+            continue
+    return False
 OFF_STATES = {"off", "unavailable", "unknown", "false", "none", ""}
 
 DEFAULT_OPTIONS = {
@@ -63,10 +96,13 @@ class App:
     def __init__(self):
         DATA.mkdir(parents=True, exist_ok=True)
         db_file = DATA / "einkauf.db"
-        if not db_file.exists() and SNAPSHOT.exists():
+        if not db_file.exists():
             # Neuinstallation (z. B. Umzug auf die GitHub-Version): letzte Sicherung uebernehmen
-            shutil.copy2(SNAPSHOT, db_file)
-            log.info("Daten aus %s uebernommen", SNAPSHOT)
+            if SNAPSHOT.exists():
+                shutil.copy2(SNAPSHOT, db_file)
+                log.info("Daten aus %s uebernommen", SNAPSHOT)
+            else:
+                import_from_ha_backup(db_file)
         self.opts = load_options()
         self.db = Store(str(DATA / "einkauf.db"), self.opts["stores"], self.opts.get("shop_zones"))
         self.ha = HA(self.on_ha_event)

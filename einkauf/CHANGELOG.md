@@ -1,3 +1,6 @@
+## 0.4.2
+- Übernahme der Daten auch aus einer unverschlüsselten Home-Assistant-Sicherung (Umzug)
+
 ## 0.4.1
 - Automatische Sicherung nach /share/einkauf (alle 6 Std.), Übernahme bei Neuinstallation
 - Allgemeine Startwerte; als App-Quelle über GitHub installierbar

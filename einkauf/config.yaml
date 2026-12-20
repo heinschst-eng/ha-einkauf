@@ -1,5 +1,5 @@
 name: Einkaufsliste
-version: "0.4.1"
+version: "0.4.2"
 slug: einkauf
 description: Intelligente Einkaufsliste – lernt Rhythmus und Laufweg, Geofence-Popup, NFC/QR, Wochenplan, Projektlisten
 arch:
@@ -17,6 +17,8 @@ homeassistant_api: true
 map:
   - type: share
     read_only: false
+  - type: backup
+    read_only: true
 url: "https://github.com/heinschst-eng/ha-einkauf"
 hassio_api: true
 options:
