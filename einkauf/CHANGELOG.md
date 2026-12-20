@@ -1,3 +1,6 @@
+## 0.12.4
+- Roter Zähler bei „Mehr“ wieder als rotes Kreis-Symbol (war versehentlich verloren gegangen)
+
 ## 0.12.3
 - Rezept-Zutaten: Vorschläge sehen aus wie auf der Liste (Artikel mit Kategorie, „… hinzufügen?“)
 - Vorschläge aus den Stammdaten mit blauem Rahmen
