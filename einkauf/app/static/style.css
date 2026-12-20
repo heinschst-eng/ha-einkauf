@@ -410,3 +410,10 @@ a.small { color: var(--accent); display: inline-block; margin-top: 8px; text-dec
 .merge-row { padding: 8px 0; border-top: 1px solid var(--line); }
 .merge-row:first-child { border-top: 0; }
 .merge-row .chips { margin-top: 8px; }
+
+/* Maerkte: waagerecht scrollen statt "+N" */
+#store-tabs { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; scroll-snap-type: x proximity; }
+#store-tabs::-webkit-scrollbar { display: none; }
+#store-tabs button { flex: 0 0 auto; scroll-snap-align: start; min-width: 74px; }
+#store-tabs button.empty { opacity: .55; }
+#store-tabs button.empty.on { opacity: 1; }

@@ -374,20 +374,21 @@ function renderShop() {
   const byId = Object.fromEntries(list.entries.map((e) => [e.id, e]));
   const counts = Object.fromEntries(S.stores.map((s) => [s, open.filter((e) => storeOf(e) === s).length]));
 
-  // Nur Maerkte zeigen, die gerade gebraucht werden: mit offenen Artikeln, der gewaehlte, und im Einkaufsmodus die vor Ort
+  // Alle Maerkte in einer waagerecht scrollbaren Zeile: mit Artikeln und vor Ort zuerst, leere blass dahinter
   const hereStores = S.me.in_zone ? S.store_rows.filter((r) => r.zone_name && r.zone_name === S.me.zone).map((r) => r.name) : [];
-  const shown = S.stores.filter((s) => counts[s] > 0 || s === storeTab || hereStores.includes(s));
-  const hidden = S.stores.length - shown.length;
   if (storeTab !== "Alle" && !S.stores.includes(storeTab)) storeTab = "Alle";
-  const tabs = ["Alle", ...shown];
-  $("#store-tabs").innerHTML = tabs.map((t) => `<button data-store="${esc(t)}" class="${t === storeTab ? "on" : ""}">${esc(t)}<span class="count">${t === "Alle" ? open.length : counts[t]}</span></button>`).join("")
-    + (hidden ? `<button data-more="1" class="more" title="Weitere Märkte">+${hidden}</button>` : "");
-  const mb = $("#store-tabs [data-more]");
-  if (mb) mb.onclick = () => openSheet(`<h3>Markt wählen</h3>
-    <div class="muted small" style="margin-bottom:10px">Artikel für einen Markt auch direkt eintippen: <b>Zahnpasta @dm</b></div>
-    <div class="chips">${S.stores.filter((x) => !shown.includes(x)).map((x) => `<button class="chip" data-pickstore="${esc(x)}">${esc(x)}</button>`).join("")}</div>`, (sh) => {
-    $$("[data-pickstore]", sh).forEach((b) => (b.onclick = () => { storeTab = b.dataset.pickstore; closeSheet(); renderShop(); }));
-  });
+  const busy = (st) => counts[st] > 0 || hereStores.includes(st);
+  const tabs = ["Alle", ...S.stores.filter(busy), ...S.stores.filter((st) => !busy(st))];
+  const bar = $("#store-tabs");
+  const keepScroll = bar.scrollLeft;
+  bar.innerHTML = tabs.map((t) => {
+    const n = t === "Alle" ? open.length : counts[t];
+    return `<button data-store="${esc(t)}" class="${t === storeTab ? "on" : ""} ${t !== "Alle" && !n ? "empty" : ""}">${esc(t)}${n || t === "Alle" ? `<span class="count">${n}</span>` : ""}</button>`;
+  }).join("");
+  bar.scrollLeft = keepScroll;
+  const cur = $("#store-tabs .on");
+  if (cur && (cur.offsetLeft < bar.scrollLeft || cur.offsetLeft + cur.offsetWidth > bar.scrollLeft + bar.clientWidth))
+    bar.scrollTo({ left: cur.offsetLeft - 8, behavior: "smooth" });
   $$("#store-tabs button[data-store]").forEach((b) => (b.onclick = () => { storeTab = b.dataset.store; renderShop(); }));
 
   let html = "";

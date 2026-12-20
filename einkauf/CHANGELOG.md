@@ -1,3 +1,6 @@
+## 0.12.5
+- Märkte-Reiter: alle Märkte in einer waagerecht scrollbaren Zeile statt „+N“; leere Märkte blass dahinter
+
 ## 0.12.4
 - Roter Zähler bei „Mehr“ wieder als rotes Kreis-Symbol (war versehentlich verloren gegangen)
 
