@@ -1,3 +1,8 @@
+## 0.13.0
+- Märkte-Reiter zeigen Logos mit Anzahl als blauem Punkt
+- Logos werden automatisch von der Webseite des Markts geholt (bekannte Ketten oder OpenStreetMap an der Zone); in der Marktverwaltung Webseite ändern oder eigenes Bild wählen
+- Ohne Logo: farbiges Feld mit Anfangsbuchstaben
+
 ## 0.12.5
 - Märkte-Reiter: alle Märkte in einer waagerecht scrollbaren Zeile statt „+N“; leere Märkte blass dahinter
 

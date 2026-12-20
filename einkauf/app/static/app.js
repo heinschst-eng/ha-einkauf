@@ -367,6 +367,15 @@ function bindEntries(root, list) {
   }));
 }
 
+// Marktlogo oder farbiger Kreis mit Anfangsbuchstaben
+function storeLogo(name, size = 40) {
+  const r = (S.store_rows || []).find((x) => x.name === name);
+  if (r && r.logo) return `<img class="slogo" src="${esc(r.logo)}" alt="${esc(name)}" style="width:${size}px;height:${size}px" loading="lazy">`;
+  let h = 0;
+  for (const c of name) h = (h * 31 + c.charCodeAt(0)) % 360;
+  return `<span class="slogo initial" style="width:${size}px;height:${size}px;background:hsl(${h} 55% 42%)">${esc(name.slice(0, 2))}</span>`;
+}
+
 function renderShop() {
   const list = shopList();
   const open = list.entries.filter((e) => !e.done);
@@ -383,7 +392,9 @@ function renderShop() {
   const keepScroll = bar.scrollLeft;
   bar.innerHTML = tabs.map((t) => {
     const n = t === "Alle" ? open.length : counts[t];
-    return `<button data-store="${esc(t)}" class="${t === storeTab ? "on" : ""} ${t !== "Alle" && !n ? "empty" : ""}">${esc(t)}${n || t === "Alle" ? `<span class="count">${n}</span>` : ""}</button>`;
+    if (t === "Alle") return `<button data-store="Alle" class="all ${storeTab === "Alle" ? "on" : ""}">Alle<span class="count">${n}</span></button>`;
+    return `<button data-store="${esc(t)}" class="logo-tab ${t === storeTab ? "on" : ""} ${!n ? "empty" : ""}" title="${esc(t)}" aria-label="${esc(t)}">
+      ${storeLogo(t, 40)}${n ? `<span class="badge-c">${n}</span>` : ""}</button>`;
   }).join("");
   bar.scrollLeft = keepScroll;
   const cur = $("#store-tabs .on");
@@ -1250,7 +1261,7 @@ function qrImg(text, cell = 5) {
 function renderStores() {
   const rows = S.store_rows;
   $("#stores").innerHTML = rows.map((r, i) => `<div class="store-row" data-store-id="${r.id}">
-      <div class="txt"><b>${esc(r.name)}</b><small>${r.zone ? "Popup: " + esc(r.zone_name) : "ohne Popup"}${i === 0 ? " · Standardmarkt" : ""}</small></div>
+      ${storeLogo(r.name, 34)}<div class="txt"><b>${esc(r.name)}</b><small>${r.zone ? "Popup: " + esc(r.zone_name) : "ohne Popup"}${i === 0 ? " · Standardmarkt" : ""}</small></div>
       <button class="btn-ghost small" data-mv="${r.id}|-1" ${i === 0 ? "disabled" : ""}>↑</button>
       <button class="btn-ghost small" data-mv="${r.id}|1" ${i === rows.length - 1 ? "disabled" : ""}>↓</button></div>`).join("")
     + `<button class="btn" id="store-add" style="width:100%;margin-top:10px">+ Markt hinzufügen</button>`;
@@ -1290,6 +1301,13 @@ function openStoreSheet(store) {
   };
   openSheet(`<h3>${store ? esc(store.name) : "Markt hinzufügen"}</h3>
     <label>Name</label><input type="text" id="st-name" value="${esc(store ? store.name : "")}" placeholder="z. B. dm, Lidl, Bauhaus">
+    ${store ? `<label>Logo</label>
+    <div class="logo-edit"><span id="st-logo">${storeLogo(store.name, 56)}</span>
+      <div class="logo-btns"><input type="text" id="st-web" value="${esc(store.website || "")}" placeholder="Webseite, z. B. hornbach.de">
+        <div class="chips"><button class="chip move" id="st-fetch">Logo holen</button>
+        <button class="chip move" id="st-pick">Eigenes Bild</button>
+        ${store.logo ? `<button class="chip" id="st-clear">Entfernen</button>` : ""}</div></div></div>
+    <input type="file" id="st-file" accept="image/*" hidden>` : ""}
     <label>Wo? Ort oder Straße – leer lassen = rund um Zuhause</label>
     <div class="searchrow"><input type="text" id="st-q" placeholder="z. B. Roth" enterkeyhint="search">
       <button class="btn" id="st-go">Läden suchen</button></div>
@@ -1316,6 +1334,32 @@ function openStoreSheet(store) {
     $("#st-go", sh).onclick = doSearch;
     $("#st-q", sh).addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); doSearch(); } });
     if (!store) $("#st-name", sh).focus();
+    if (store) {
+      const refresh = async () => { await load(); const r = S.store_rows.find((x) => x.id === store.id); if (r) { store.logo = r.logo; $("#st-logo", sh).innerHTML = storeLogo(r.name, 56); } };
+      $("#st-fetch", sh).onclick = async () => {
+        $("#st-fetch", sh).textContent = "Suche …";
+        const r = await api({ op: "store_logo", id: store.id, website: $("#st-web", sh).value.trim() });
+        $("#st-fetch", sh).textContent = "Logo holen";
+        if (!r.ok) return toast(r.error || "Kein Logo gefunden");
+        toast("Logo übernommen"); refresh();
+      };
+      $("#st-pick", sh).onclick = () => $("#st-file", sh).click();
+      $("#st-file", sh).onchange = async (ev) => {
+        const f = ev.target.files[0];
+        if (!f) return;
+        const img = new Image();
+        img.src = URL.createObjectURL(f);
+        await img.decode();
+        const c = document.createElement("canvas");              // auf 128 px verkleinern, quadratisch
+        const side = Math.min(img.width, img.height);
+        c.width = c.height = 128;
+        c.getContext("2d").drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, 128, 128);
+        const r = await api({ op: "store_logo", id: store.id, image: c.toDataURL("image/png") });
+        if (!r.ok) return toast(r.error || "Bild nicht gespeichert");
+        toast("Bild übernommen"); refresh();
+      };
+      if ($("#st-clear", sh)) $("#st-clear", sh).onclick = async () => { await api({ op: "store_logo", id: store.id, clear: true }); refresh(); };
+    }
     if ($("#st-del", sh)) $("#st-del", sh).onclick = async () => {
       if (!(await ask(`${store.name} löschen?`, "Offene Artikel dieses Markts wandern zum Standardmarkt. Die Zone in Home Assistant bleibt bestehen."))) return;
       const r = await api({ op: "delete_store", id: store.id });

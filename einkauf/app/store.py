@@ -218,6 +218,10 @@ class Store:
         for col, typ in (("url", "TEXT"), ("image", "TEXT"), ("servings", "INTEGER"), ("short", "TEXT")):
             if col not in cols:
                 self.db.execute(f"ALTER TABLE dishes ADD COLUMN {col} {typ}")
+        scols = {r[1] for r in self.db.execute("PRAGMA table_info(stores)").fetchall()}
+        for col, typ in (("website", "TEXT"), ("logo_type", "TEXT"), ("logo_ver", "INTEGER"), ("logo_tried", "INTEGER")):
+            if col not in scols:
+                self.db.execute(f"ALTER TABLE stores ADD COLUMN {col} {typ}")
         icols = {r[1] for r in self.db.execute("PRAGMA table_info(items)").fetchall()}
         if "pack_amount" not in icols:
             self.db.execute("ALTER TABLE items ADD COLUMN pack_amount REAL")

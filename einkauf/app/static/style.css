@@ -417,3 +417,20 @@ a.small { color: var(--accent); display: inline-block; margin-top: 8px; text-dec
 #store-tabs button { flex: 0 0 auto; scroll-snap-align: start; min-width: 74px; }
 #store-tabs button.empty { opacity: .55; }
 #store-tabs button.empty.on { opacity: 1; }
+
+/* Marktlogos in den Reitern */
+#store-tabs { align-items: center; }
+#store-tabs button.logo-tab { position: relative; padding: 5px 8px; min-width: 0; flex: 0 0 auto; }
+#store-tabs button.logo-tab.on { background: var(--accent-soft); box-shadow: inset 0 0 0 2px var(--accent); }
+#store-tabs button.all { min-width: 74px; }
+.slogo { display: block; border-radius: 10px; object-fit: contain; background: #fff; }
+.slogo.initial { display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 15px; letter-spacing: .02em; }
+#store-tabs .badge-c { position: absolute; top: 0; right: 2px; min-width: 18px; height: 18px; border-radius: 9px; padding: 0 4px;
+  background: var(--accent); color: #fff; font: 700 11px/18px system-ui, sans-serif; text-align: center; box-shadow: 0 0 0 2px var(--card); }
+#store-tabs button.logo-tab.empty { opacity: .5; }
+#store-tabs button.logo-tab.empty.on { opacity: 1; }
+.logo-edit { display: flex; gap: 12px; align-items: flex-start; }
+.logo-edit .logo-btns { flex: 1; min-width: 0; }
+.logo-edit .chips { margin-top: 8px; }
+.store-row { gap: 10px; }
+.store-row .slogo { flex: none; }

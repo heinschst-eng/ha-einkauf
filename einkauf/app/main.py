@@ -1,5 +1,6 @@
 """Einkaufsliste – Home-Assistant-App (Ingress)."""
 import asyncio
+import base64
 import json
 import logging
 import os
@@ -17,6 +18,7 @@ from aiohttp import WSMsgType, web
 from ha import HA
 import geo
 import products
+import logos
 import qty as qtymod
 from categories import guess_category
 from recipes import fetch_recipe
@@ -387,7 +389,54 @@ class App:
                       ((info or {}).get("image") or "", (info or {}).get("qty") or None, r["code"]))
         await self.changed()
 
+    # ------------------------------------------------------------ Marktlogos
+    def logo_path(self, store_id):
+        return Path(DATA) / "logos" / f"{store_id}.img"
+
+    def save_logo(self, store_id, data, ctype):
+        p = self.logo_path(store_id)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(data)
+        self.db.x("UPDATE stores SET logo_type=?, logo_ver=?, logo_tried=1 WHERE id=?", (ctype, int(time.time()), store_id))
+
+    async def auto_logo(self, st, website=None):
+        """Webseite ermitteln (bekannte Kette / OpenStreetMap an der Zone) und Symbol laden."""
+        lat = lon = None
+        z = self.ha.states.get(st["zone"]) if st.get("zone") else None
+        if z:
+            lat, lon = z["attributes"].get("latitude"), z["attributes"].get("longitude")
+        site = website or st.get("website") or await logos.website_for(st["name"], lat, lon)
+        self.db.x("UPDATE stores SET website=COALESCE(?, website), logo_tried=1 WHERE id=?", (site, st["id"]))
+        if not site:
+            return False
+        got = await logos.fetch_logo(site)
+        if not got:
+            return False
+        self.save_logo(st["id"], *got)
+        return True
+
+    async def fill_logos(self):
+        changed = False
+        for st in self.db.q("SELECT * FROM stores WHERE logo_ver IS NULL AND logo_tried IS NULL"):
+            try:
+                changed |= await self.auto_logo(st)
+            except Exception as e:  # noqa: BLE001
+                log.info("Logo fuer %s nicht geladen: %s", st["name"], e)
+        if changed:
+            await self.changed()
+
+    async def logo(self, request):
+        sid = int(request.match_info["id"])
+        st = self.db.one("SELECT logo_type FROM stores WHERE id=?", (sid,))
+        p = self.logo_path(sid)
+        if not st or not st["logo_type"] or not p.exists():
+            raise web.HTTPNotFound()
+        return web.Response(body=p.read_bytes(), content_type=st["logo_type"],
+                            headers={"Cache-Control": "max-age=604800", "X-Content-Type-Options": "nosniff",
+                                     "Content-Security-Policy": "default-src 'none'; sandbox"})
+
     async def housekeeping(self):
+        asyncio.create_task(self.fill_logos())
         asyncio.create_task(self.fill_barcode_images())
         self.snapshot()
         while True:
@@ -453,7 +502,9 @@ class App:
             "others": others,
             "ha": self.ha.connected.is_set(),
             "stores": db.stores,
-            "store_rows": [{**r, "zone_name": self.zone_label(r["zone"])} for r in db.store_rows()],
+            "store_rows": [{**r, "zone_name": self.zone_label(r["zone"]),
+                            "logo": f"api/logo/{r['id']}?v={r['logo_ver']}" if r.get("logo_ver") else None}
+                           for r in db.store_rows()],
             "zones": self.zone_choices(),
             "here": self.person_locations(),
             "shop_list_id": shop_id,
@@ -517,6 +568,23 @@ class App:
                 db.update_item(int(b["item_id"]), data)
             except NameTaken as e:
                 return web.json_response({"ok": False, "conflict": e.name, "conflict_id": e.item_id})
+        elif op == "store_logo":
+            st = db.one("SELECT * FROM stores WHERE id=?", (int(b["id"]),))
+            if b.get("clear"):
+                db.x("UPDATE stores SET logo_type=NULL, logo_ver=NULL WHERE id=?", (st["id"],))
+            elif b.get("image"):
+                m = re.match(r"data:image/(png|jpeg|webp);base64,(.+)$", b["image"] or "", re.S)
+                raw = base64.b64decode(m.group(2)) if m else b""
+                if not m or len(raw) > logos.MAX_BYTES:
+                    return web.json_response({"ok": False, "error": "Bild nicht lesbar oder zu groß"})
+                self.save_logo(st["id"], raw, f"image/{m.group(1)}")
+            else:
+                web_in = (b.get("website") or "").strip() or None
+                if web_in:
+                    db.x("UPDATE stores SET website=? WHERE id=?", (logos._norm_url(web_in), st["id"]))
+                    st = db.one("SELECT * FROM stores WHERE id=?", (st["id"],))
+                if not await self.auto_logo(st, logos._norm_url(web_in) if web_in else None):
+                    return web.json_response({"ok": False, "error": "Kein Logo gefunden – Webseite eintragen oder eigenes Bild wählen"})
         elif op == "dismiss_merge":
             db.dismiss_merge(b["key"])
         elif op == "merge_item":
@@ -716,6 +784,7 @@ class App:
         app.router.add_get("/api/state", self.state)
         app.router.add_post("/api/do", self.api)
         app.router.add_get("/ws", self.ws_handler)
+        app.router.add_get("/api/logo/{id}", self.logo)
         app.router.add_static("/static", BASE / "static", append_version=False)
         app.on_startup.append(self.startup)
         return app
