@@ -384,3 +384,8 @@ a.small { color: var(--accent); display: inline-block; margin-top: 8px; text-dec
 .code-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
 .code-actions .btn-ghost { box-shadow: none; border: 1.5px solid var(--line); background: transparent; padding: 9px 12px; color: var(--accent); }
 .tag-row .code-ico { width: 22px; text-align: center; color: var(--muted); flex: none; }
+
+/* Artikel gehoert zu einem Gericht */
+.mealmark { display: inline-flex; align-items: center; gap: 2px; margin-left: 8px; font-size: 13px; padding: 2px 7px; border-radius: 999px;
+  background: color-mix(in srgb, #ff9800 22%, transparent); color: #ffb74d; vertical-align: 2px; }
+.mealmark b { font-size: 12px; }

@@ -212,7 +212,8 @@ function entryRow(e, opts = {}, list = null) {
   return `<div class="entry-wrap ${open ? "open" : ""}" data-wrap="${e.id}"><div class="swipe-bg">Entfernen</div><div class="entry ${e.done ? "done" : ""}" data-id="${e.id}">
     <span class="dot" style="background:${catColor(e.category)}"></span>
     <button class="box" data-box="${e.id}" aria-label="${e.done ? "Wieder auf die Liste" : "Abhaken"}">${e.done ? "✓" : ""}</button>
-    <div class="main"><div class="name">${esc(e.name)}${e.qty ? `<span class="qty">${esc(e.qty)}</span>` : ""}</div>
+    <div class="main"><div class="name">${esc(e.name)}${e.qty ? `<span class="qty">${esc(e.qty)}</span>` : ""}${!e.done && e.meals && e.meals.length
+        ? `<span class="mealmark" title="${esc(e.meals.join(", "))}">🍽${e.meals.length > 1 ? `<b>${e.meals.length}</b>` : ""}</span>` : ""}</div>
       ${meta.length ? `<div class="meta">${meta.join(" · ")}</div>` : ""}</div>
   </div>${open && list ? entryDetails(e, list) : ""}</div>`;
 }

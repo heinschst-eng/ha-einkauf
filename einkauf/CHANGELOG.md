@@ -1,3 +1,6 @@
+## 0.10.5
+- Zeile: kleines 🍽-Symbol (mit Anzahl), wenn der Artikel zu einem Gericht gehört
+
 ## 0.10.4
 - Stammdaten: Umbenennen auf einen schon vorhandenen Namen führte zu Fehler 500 – jetzt Rückfrage und Zusammenführen beider Artikel
 
