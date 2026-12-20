@@ -1485,8 +1485,29 @@ function openBarcodeSheet(r, tgt) {
 $("#scan-btn").onclick = startScan;
 $("#pscan-btn").onclick = startScan;
 
+function renderMerges() {
+  const list = S.merge_suggestions || [];
+  const box = $("#merge-box");
+  if (!list.length) { box.innerHTML = ""; return; }
+  box.innerHTML = `<h2>Doppelt angelegt?</h2><div class="card">${list.map((m, i) => `<div class="merge-row">
+      <div class="txt"><b>${esc(m.a_name)}</b> und <b>${esc(m.b_name)}</b> sind wohl dasselbe.</div>
+      <div class="chips"><button class="chip move" data-mg="${i}|a">Alles zu „${esc(m.a_name)}“</button>
+      <button class="chip move" data-mg="${i}|b">Alles zu „${esc(m.b_name)}“</button>
+      <button class="chip" data-mgno="${i}">Nein, verschieden</button></div></div>`).join("")}</div>`;
+  $$("[data-mg]", box).forEach((b) => (b.onclick = async () => {
+    const [i, keep] = b.dataset.mg.split("|");
+    const m = list[+i];
+    const [into, from, fromName, intoName] = keep === "a" ? [m.a, m.b, m.b_name, m.a_name] : [m.b, m.a, m.a_name, m.b_name];
+    await api({ op: "merge_item", item_id: from, into_id: into });
+    toast(`${fromName} → ${intoName}`);
+    load();
+  }));
+  $$("[data-mgno]", box).forEach((b) => (b.onclick = async () => { await api({ op: "dismiss_merge", key: list[+b.dataset.mgno].key }); load(); }));
+}
+
 function renderMore() {
   renderStores();
+  renderMerges();
   renderDishesMore();
 
   const q = norm($("#catalog-search").value || "");

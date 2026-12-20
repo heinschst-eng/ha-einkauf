@@ -400,3 +400,7 @@ a.small { color: var(--accent); display: inline-block; margin-top: 8px; text-dec
   background: var(--bg); border: 1px solid var(--line); color: var(--text); text-align: left; font-size: 15px; }
 .ing-ac button small { color: var(--accent); }
 .ing-ac .ing-new { font-size: 13px; color: var(--muted); padding: 2px 4px; }
+
+.merge-row { padding: 8px 0; border-top: 1px solid var(--line); }
+.merge-row:first-child { border-top: 0; }
+.merge-row .chips { margin-top: 8px; }

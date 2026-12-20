@@ -473,6 +473,7 @@ class App:
             "pending_tag": self.pending_tag if self.pending_tag and time.time() - self.pending_tag["ts"] < 900 else None,
             "tag_learn": max(0, int(self.tag_learn_until - time.time())),
             "asset_version": ASSET_VERSION,
+            "merge_suggestions": db.merge_suggestions(),
         })
 
     async def api(self, request):
@@ -516,6 +517,8 @@ class App:
                 db.update_item(int(b["item_id"]), data)
             except NameTaken as e:
                 return web.json_response({"ok": False, "conflict": e.name, "conflict_id": e.item_id})
+        elif op == "dismiss_merge":
+            db.dismiss_merge(b["key"])
         elif op == "merge_item":
             db.merge_items(int(b["item_id"]), int(b["into_id"]))
         elif op == "set_pack":

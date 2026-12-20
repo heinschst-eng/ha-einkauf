@@ -1,3 +1,6 @@
+## 0.12.1
+- Mehr → „Doppelt angelegt?“: erkennt Artikel, die wohl dasselbe sind (z. B. Karotte/Möhre, M.-große Champignons/Champignons) und führt sie auf Nachfrage zusammen
+
 ## 0.12.0
 - Rezepte: Zutaten-Vorschläge aus den Stammdaten; neue Zutaten werden beim Speichern als Artikel angelegt
 - Einzahl/Mehrzahl werden erkannt (Zwiebeln = Zwiebel), doppelte Artikel einmalig zusammengelegt

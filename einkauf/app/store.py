@@ -160,6 +160,27 @@ BASE_ITEMS = [
 ]
 
 
+# Gleiche Dinge, verschiedene Namen – die App fragt, ob sie zusammengelegt werden sollen
+SYNONYMS = [
+    {"karotte", "möhre", "mohrrübe", "gelbe rübe"}, {"sahne", "süße sahne", "schlagsahne"},
+    {"lauchzwiebel", "frühlingszwiebel"}, {"lauch", "porree"}, {"paprika", "paprikaschote"},
+    {"klopapier", "toilettenpapier"}, {"rote bete", "rote beete"}, {"creme fraiche", "crème fraîche"},
+    {"spülmaschinentabs", "geschirrspültabs", "spültabs"}, {"küchenrolle", "küchenpapier"},
+    {"hackfleisch", "hack", "gemischtes hack"}, {"kartoffel", "erdapfel"}, {"brötchen", "semmel", "weckle"},
+    {"pfannkuchen", "eierkuchen"}, {"aubergine", "melanzani"}, {"tomatenmark", "tomatenpüree"},
+    {"dosen tomaten", "gehackte tomaten", "stückige tomaten", "tomaten aus der dose"},
+    {"öl", "rapsöl", "sonnenblumenöl", "speiseöl"}, {"reibekäse", "geriebener käse"},
+]
+
+
+def _base_form(n):
+    n = n.lower().strip()
+    for suf in ("en", "n", "s"):
+        if n.endswith(suf) and len(n) - len(suf) >= 4:
+            return n[: -len(suf)]
+    return n
+
+
 def name_variants(name):
     """Einzahl/Mehrzahl-Varianten: 'Zwiebeln' -> 'Zwiebel', 'Ei' -> 'Eier' usw."""
     n = name.strip()
@@ -323,6 +344,43 @@ class Store:
             n, _ = parse_ingredient(line)
             if n and len(n) >= 3 and not re.fullmatch(r"(el|tl|msp|prise\w*)", n, re.I):
                 self.get_or_create_item(n)
+
+    def merge_suggestions(self):
+        """Paare von Artikeln, die wohl dasselbe sind. -> [{'a': id, 'a_name', 'b': id, 'b_name'}]"""
+        items = self.q("SELECT id, name FROM items")
+        dismissed = set(json.loads((self.one("SELECT value FROM settings WHERE key='merge_dismissed'") or {"value": "[]"})["value"]))
+        by_form = {}
+        for it in items:
+            by_form.setdefault(_base_form(it["name"]), []).append(it)
+        out, seen = [], set()
+
+        def add(x, y):
+            key = "|".join(sorted((x["name"].lower(), y["name"].lower())))
+            if x["id"] == y["id"] or key in seen or key in dismissed:
+                return
+            seen.add(key)
+            out.append({"a": x["id"], "a_name": x["name"], "b": y["id"], "b_name": y["name"], "key": key})
+        for group in SYNONYMS:
+            forms = {_base_form(g) for g in group}
+            hits = [it for f in forms for it in by_form.get(f, [])]
+            for i in range(1, len(hits)):
+                add(hits[0], hits[i])
+        for it in items:                      # 'M.-große Champignons' ~ 'Champignons'
+            words = it["name"].split()
+            if len(words) < 2:
+                continue
+            prefix = words[:-1]
+            if not all(re.search(r"gro(ß|ss)|klein|mittel|^bio$|festkochend|mehligkochend|vorwiegend|^m\.", w.lower())
+                       for w in prefix):
+                continue
+            for other in by_form.get(_base_form(words[-1]), []):
+                add(other, it)
+        return out[:10]
+
+    def dismiss_merge(self, key):
+        cur = set(json.loads((self.one("SELECT value FROM settings WHERE key='merge_dismissed'") or {"value": "[]"})["value"]))
+        cur.add(key)
+        self.x("INSERT OR REPLACE INTO settings(key,value) VALUES('merge_dismissed',?)", (json.dumps(sorted(cur)),))
 
     def seed_base_items(self):
         if self.one("SELECT 1 FROM settings WHERE key='base_items_v1'"):
