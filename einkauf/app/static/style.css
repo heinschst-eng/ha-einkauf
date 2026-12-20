@@ -394,22 +394,7 @@ a.small { color: var(--accent); display: inline-block; margin-top: 8px; text-dec
 .det-link b { color: var(--accent); }
 .det-link .go { margin-left: auto; color: var(--accent); padding-right: 4px; }
 
-/* Zutaten-Vorschlaege im Rezept */
-.ing-ac { margin: -2px 0 8px; display: flex; flex-direction: column; gap: 4px; }
-.ing-ac button { display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; border-radius: 10px;
-  background: var(--bg); border: 1px solid var(--line); color: var(--text); text-align: left; font-size: 15px; }
-.ing-ac button small { color: var(--accent); }
-.ing-ac .ing-new { font-size: 13px; color: var(--muted); padding: 2px 4px; }
-
-.merge-row { padding: 8px 0; border-top: 1px solid var(--line); }
-.merge-row:first-child { border-top: 0; }
-.merge-row .chips { margin-top: 8px; }
-
-/* Hinweis-Zaehler */
-#tabbar .ico { position: relative; }
-.tab-badge { position: absolute; top: -4px; left: calc(100% + 1px); min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px;
-  background: var(--danger, #e53935); color: #fff; font-size: 11px; font-weight: 700; line-height: 18px; text-align: center;
-  box-shadow: 0 0 0 2px var(--card); }
-.tab-badge[hidden] { display: none; }
-.count-badge { display: inline-block; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px; margin-left: 6px;
-  background: var(--danger, #e53935); color: #fff; font-size: 12px; line-height: 20px; text-align: center; vertical-align: 1px; letter-spacing: 0; }
+/* Vorschlaege aus den Stammdaten: blauer Rahmen (Liste und Rezept) */
+.autocomplete button:not(.addnew) { border: 1.5px solid var(--accent); }
+.ing-ac { margin: -2px 0 8px; }
+.ing-ac button { padding: 12px 14px; font-size: 16px; }

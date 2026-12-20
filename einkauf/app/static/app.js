@@ -1030,13 +1030,17 @@ function bindIngSuggest(inp) {
     const exact = S.catalog.some((c) => norm(c.name) === q);
     if (!hits.length && exact) return;
     const box = document.createElement("div");
-    box.className = "ing-ac";
-    box.innerHTML = hits.map((h) => `<button data-n="${esc(h.name)}"><span>${esc(h.name)}</span>${h.pack ? `<small>${esc(h.pack)}</small>` : ""}</button>`).join("")
-      + (!exact && !hits.length ? `<div class="ing-new">„${esc(raw)}“ wird beim Speichern als neuer Artikel angelegt</div>` : "");
+    box.className = "autocomplete ing-ac";
+    box.innerHTML = hits.map((h) => `<button data-n="${esc(h.name)}"><span>${esc(h.name)}${h.pack ? ` <small class="muted">${esc(h.pack)}</small>` : ""}</span><span class="muted">${esc(catName(h.category))}</span></button>`).join("")
+      + (!exact ? `<button class="addnew" data-n="${esc(raw)}"><span>„${esc(raw)}“ hinzufügen?</span><span>＋</span></button>` : "");
     row.after(box);
     $$("button", box).forEach((b) => {
       b.onmousedown = (e) => e.preventDefault();
-      b.onclick = () => { inp.value = b.dataset.n; close(); const q2 = $(".q", row); if (!q2.value) q2.focus(); };
+      b.onclick = () => {
+        inp.value = b.dataset.n; close();
+        if (b.classList.contains("addnew")) toast(`„${b.dataset.n}“ wird beim Speichern als neuer Artikel angelegt`);
+        const q2 = $(".q", row); if (!q2.value) q2.focus();
+      };
     });
   };
   inp.addEventListener("input", show);

@@ -1,3 +1,7 @@
+## 0.12.3
+- Rezept-Zutaten: Vorschläge sehen aus wie auf der Liste (Artikel mit Kategorie, „… hinzufügen?“)
+- Vorschläge aus den Stammdaten mit blauem Rahmen
+
 ## 0.12.2
 - Roter Zähler am Reiter „Mehr“ und an „Doppelt angelegt?“, solange etwas zu erledigen ist
 
