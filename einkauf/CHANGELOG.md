@@ -1,3 +1,9 @@
+## 0.15.0
+- Portionen: beim Einplanen eines Rezepts einstellbar, Zutaten und Einkaufsmengen werden umgerechnet; die Auswahl wird je Rezept gemerkt
+- Rezept bearbeiten: hinterlegen, für wie viele Portionen es gedacht ist
+- Sonntags zeigt die Woche gleich die nächste Woche
+- Angebrochene Packungen aus Rezepten werden auf der Liste aufgerundet (0,5 Bund = 1 Bund)
+
 ## 0.14.0
 - Funkloch im Markt: Abhaken wird auf dem Handy gemerkt und nachgetragen, sobald wieder Netz da ist
 - Zurücktaste/Fenster: App schließt sich nicht mehr, wenn direkt nach einem Fenster das nächste aufgeht

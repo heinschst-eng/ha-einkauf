@@ -10,7 +10,9 @@ let S = null;                 // Zustand vom Server
 let view = "list";
 let storeTab = null;          // "Alle" oder Marktname
 let showDone = false;
-let weekOffset = 0;
+// Sonntags wird geplant: dann gleich die naechste Woche zeigen
+const homeWeek = () => (new Date().getDay() === 0 ? 1 : 0);
+let weekOffset = homeWeek();
 let projectId = null;
 let assistOpen = false;
 let assistTimer = null;
@@ -110,7 +112,7 @@ function hereTab() {
 let hiddenAt = 0;
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) { hiddenAt = Date.now(); return; }
-  if (hiddenAt && Date.now() - hiddenAt > 30 * 60000) weekOffset = 0;      // nach einer Pause wieder die aktuelle Woche
+  if (hiddenAt && Date.now() - hiddenAt > 30 * 60000) weekOffset = homeWeek();      // nach einer Pause wieder die passende Woche
   load();
 });
 
@@ -859,6 +861,7 @@ const allMeals = () => S.week.flatMap((d) => d.meals);
 function startEdit(key, data, extra = {}) {
   weekEdit[key] = {
     title: data.title || data.dish || data.name || "", url: data.url || null, image: data.image || null, servings: data.servings || null,
+    portions: data.servings ? data.portions || data.servings : null,
     items: (data.ingredients || []).map((line, i) => ({
       line, on: data.lines ? data.lines.includes(line) : data.skip ? !data.skip.includes(line) && !(looksStaple(line)) : data.staples ? !data.staples[i] : !looksStaple(line) })),
     ...extra,
@@ -872,12 +875,26 @@ function dishSuggestions() {
     .sort((a, b) => b.used - a.used || (a.last_used || 0) - (b.last_used || 0)).slice(0, 6);
 }
 
+// Menge einer Zutatenzeile auf die geplanten Portionen umrechnen (nur Anzeige, gespeichert bleibt das Rezept)
+const FRACS = { "½": 0.5, "¼": 0.25, "¾": 0.75, "⅓": 1 / 3, "⅔": 2 / 3 };
+function scaleLine(line, portions, servings) {
+  if (!portions || !servings || portions === servings) return line;
+  const f = portions / servings;
+  return line.replace(/^(\s*(?:ca\.\s*)?)(\d+\s*\/\s*\d+|[\d.,]+|[½¼¾⅓⅔])(?:(\s*[-–]\s*)([\d.,]+))?(?=\s|[a-zA-Z])/, (all, pre, a, dash, b) => {
+    const num = (x) => FRACS[x] || (x.includes("/") ? x.split("/")[0] / x.split("/")[1] : parseFloat(x.replace(",", ".")));
+    const out = (x) => { const v = num(x) * f; return isNaN(v) ? x : String(v >= 10 ? Math.round(v) : Math.round(v * 100) / 100).replace(".", ","); };
+    return pre + out(a) + (b ? dash + out(b) : "");
+  });
+}
+
 function editorHtml(key) {
   const ed = weekEdit[key];
   const n = ed.items.filter((i) => i.on).length;
   return `<div class="editor">
+    ${ed.servings && ed.items.length ? `<div class="portions"><span>Portionen${ed.portions !== ed.servings ? `<small class="muted"> · Rezept für ${ed.servings}</small>` : ""}</span>
+      <div class="stepper"><button data-port="${key}|-1" aria-label="weniger">−</button><b>${ed.portions}</b><button data-port="${key}|1" aria-label="mehr">+</button></div></div>` : ""}
     ${ed.items.length ? `<div class="muted small">Tippen = nicht auf die Liste (Vorrat)</div>` : ""}
-    <div class="ings">${ed.items.map((it, i) => `<button class="chip ing ${it.on ? "on" : "off"}" data-tog="${key}|${i}">${it.on ? "✓ " : ""}${esc(it.line)}</button>`).join("")}</div>
+    <div class="ings">${ed.items.map((it, i) => `<button class="chip ing ${it.on ? "on" : "off"}" data-tog="${key}|${i}">${it.on ? "✓ " : ""}${esc(scaleLine(it.line, ed.portions, ed.servings))}</button>`).join("")}</div>
     <input class="ing-add" data-key="${key}" placeholder="+ Zutat hinzufügen" enterkeyhint="done">
     ${!ed.url && ed.title && !ed.mealId ? `<a class="small" href="${chefkochSearch(ed.title)}" target="_blank" rel="noopener">Rezepte zu „${esc(ed.title)}“ bei Chefkoch suchen ↗</a>` : ""}
     <div class="row-actions"><button class="btn" data-save="${key}">${n ? `Speichern + ${n} auf die Liste` : "Speichern"}</button>
@@ -893,7 +910,7 @@ function mealHtml(m) {
   if (weekEdit[key]) foot = editorHtml(key);
   else foot = `<div class="meal-foot"><button class="ing-toggle" data-exp="${m.id}">${n ? `${open ? "▾" : "▸"} ${n} ${n === 1 ? "Zutat" : "Zutaten"}` : "Keine Zutaten"}</button>
       <button class="btn-ghost small ${m.on_list || m.bought ? "onlist" : ""}" data-tolist="${m.id}">${m.on_list ? "✓ Auf der Liste" : m.bought ? "✓ Eingekauft" : "Auf die Liste …"}</button></div>`
-    + (open && n ? `<div class="ings">${m.ingredients.map((x) => `<span class="chip">${esc(x)}</span>`).join("")}</div>` : "");
+    + (open && n ? `<div class="ings">${m.ingredients.map((x) => `<span class="chip">${esc(scaleLine(x, m.portions, m.servings))}</span>`).join("")}</div>` : "");
   return `<div class="meal" data-meal="${m.id}">
     <div class="dish-row">${m.image ? `<img class="thumb" src="${esc(m.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ""}
       <div class="dish-title" data-dish-open="${m.id}" title="${esc(m.title)}">${esc(m.short)}</div>
@@ -919,7 +936,8 @@ function renderWeek() {
   const days = S.week.filter((d) => !d.extra).map((d) => d.day);
   const d0 = new Date(days[0] + "T12:00"), d6 = new Date(days[6] + "T12:00");
   const f = (d) => `${d.getDate()}.${d.getMonth() + 1}.`;
-  $("#week-label").textContent = `${f(d0)} – ${f(d6)}`;
+  const rel = { "-1": "Letzte Woche", 0: "Diese Woche", 1: "Nächste Woche" }[weekOffset];
+  $("#week-label").innerHTML = `${rel ? `<small>${rel}</small>` : ""}${f(d0)} – ${f(d6)}`;
 
   const active = document.activeElement;
   if (drag || (active && active.closest && active.closest("#week-days") && active.tagName === "INPUT")) { renderWeekLists(); return; }
@@ -971,13 +989,19 @@ function bindWeek() {
     }, 200));
   });
   $$("[data-tog]").forEach((b) => (b.onclick = () => { const [key, i] = b.dataset.tog.split("|"); const it = weekEdit[key].items[+i]; it.on = !it.on; renderWeek(); }));
+  $$("[data-port]").forEach((b) => (b.onclick = () => {
+    const i = b.dataset.port.lastIndexOf("|"), ed = weekEdit[b.dataset.port.slice(0, i)];
+    ed.portions = Math.max(1, Math.min(99, ed.portions + +b.dataset.port.slice(i + 1)));
+    renderWeek();
+  }));
   $$(".ing-add").forEach((inp) => inp.addEventListener("keydown", (e) => {
     if (e.key !== "Enter") return;
     e.preventDefault();
     const v = inp.value.trim();
     if (!v) return;
     const key = inp.dataset.key;
-    splitItems(v).map((x) => x.trim()).filter(Boolean).forEach((line) => weekEdit[key].items.push({ line, on: true }));
+    splitItems(v).map((x) => x.trim()).filter(Boolean).forEach((line) =>
+      weekEdit[key].items.push({ line: scaleLine(line, weekEdit[key].servings, weekEdit[key].portions), on: true }));   // eingetippt fuer die geplanten Portionen
     inp.value = ""; inp.blur(); renderWeek();
     const again = $(`.ing-add[data-key="${key}"]`); if (again) again.focus();
   }));
@@ -1090,7 +1114,7 @@ async function saveMeal(key, add) {
   const lines = ed.items.filter((i) => i.on).map((i) => i.line);
   const send = async (merge) => {
     const r = await api({ op: "set_meal", meal_id: ed.mealId || null, day: ed.day, title: ed.title,
-      ingredients: ed.items.map((i) => i.line), add, add_lines: lines, url: ed.url, image: ed.image, servings: ed.servings, merge });
+      ingredients: ed.items.map((i) => i.line), add, add_lines: lines, url: ed.url, image: ed.image, servings: ed.servings, portions: ed.portions, merge });
     delete weekEdit[key];
     if (key.startsWith("n:")) adding.delete(key.slice(2));
     mealToast(r, ed.title);
@@ -1169,7 +1193,8 @@ async function openDishSheet(meal, dishName) {
     <label>Name</label><input type="text" id="d-name" value="${esc(dish.name)}">
     <label>Kurzname (Wochenplan und Liste)</label><input type="text" id="d-short" value="${esc(dish.short)}">
     <label>Rezept-Link</label><input type="text" id="d-url" value="${esc(dish.url || "")}" placeholder="https://…">
-    <label>Zutaten${dish.servings ? ` · für ${dish.servings} Portionen` : ""}</label>
+    <label>Rezept ist für … Portionen</label><input type="number" inputmode="numeric" min="1" max="99" id="d-serv" value="${dish.servings || ""}" placeholder="z. B. 4">
+    <label>Zutaten</label>
     <div id="d-rows" class="ing-rows">${rowsHtml()}</div>
     <button class="btn-ghost small" id="d-addrow" style="margin-top:8px">+ Zutat</button>
     <div class="sheet-actions">${meal ? `<button class="btn-ghost danger" id="d-remove">Vom Tag entfernen</button>`
@@ -1190,7 +1215,7 @@ async function openDishSheet(meal, dishName) {
       collect(sh);
       const ingredients = rows.filter((r) => r.text).map((r) => (r.qty ? `${r.qty} ${r.text}` : r.text));
       const r = await api({ op: "update_dish", id: dish.id, name: $("#d-name", sh).value.trim(), short: $("#d-short", sh).value.trim(),
-        url: $("#d-url", sh).value.trim(), ingredients });
+        url: $("#d-url", sh).value.trim(), ingredients, servings: parseInt($("#d-serv", sh).value, 10) || null });
       if (r.ok === false) return toast(r.error);
       closeSheet();
       toast(r.synced ? "Rezept gespeichert – Einkaufsliste angepasst" : "Rezept gespeichert");

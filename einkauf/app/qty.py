@@ -1,4 +1,5 @@
 """Mengen lesen, addieren und schoen ausgeben ('500 g' + '1 kg' = '1,5 kg')."""
+import math
 import re
 
 FRAC = {"½": 0.5, "¼": 0.25, "¾": 0.75, "⅓": 1 / 3, "⅔": 2 / 3}
@@ -76,8 +77,9 @@ def fmt(amount, unit):
     return f"{_fmt_num(amount)} {plural if amount > 1 else unit}"
 
 
-def combine(qtys):
-    """Liste von Mengen-Texten zusammenfassen. None-Eintraege (ohne Menge) werden ignoriert."""
+def combine(qtys, whole=False):
+    """whole: angebrochene Packungen/Stueck aufrunden (im Laden gibt es kein halbes Bund).
+    Liste von Mengen-Texten zusammenfassen. None-Eintraege (ohne Menge) werden ignoriert."""
     sums, order, raw = {}, [], []
     for q in qtys:
         if not q:
@@ -92,6 +94,8 @@ def combine(qtys):
             sums[unit] = 0.0
             order.append(unit)
         sums[unit] += amount
+    if whole:
+        sums = {u: math.ceil(a - 0.03) or 1 if u == "" or u in CONTAINERS else a for u, a in sums.items()}
     parts = [fmt(sums[u], u) for u in order] + raw
     return " + ".join(parts) if parts else None
 
@@ -158,8 +162,18 @@ def need_amount(q, amount, unit, recipe):
     return None                       # unvergleichbar (z. B. EL bei 200 g): zaehlt nur, wenn sonst nichts da ist
 
 
+def scale(q, f):
+    """Menge auf andere Portionszahl umrechnen; unlesbare Angaben bleiben, wie sie sind."""
+    if not q or abs(f - 1) < 1e-9:
+        return q
+    p = parse(q)
+    if not p:
+        return q
+    a = p[0] * f
+    return fmt(round(a) if p[1] in ("g", "ml") and a >= 10 else a, p[1])
+
+
 def packs_for(total, amount):
-    import math
     if not total:
         return 1
     return max(1, math.ceil(total / amount - 1e-9))

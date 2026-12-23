@@ -308,6 +308,9 @@ class Store:
                 self.db.execute("UPDATE entry_parts SET src=? WHERE src=?", (f"meal:{cur.lastrowid}", "meal:" + r["day"]))
             self.db.execute("DROP TABLE meals")
             self.db.execute("ALTER TABLE meals_new RENAME TO meals")
+        for t in ("dishes", "meals"):          # geplante Portionen
+            if "portions" not in {r[1] for r in self.db.execute(f"PRAGMA table_info({t})").fetchall()}:
+                self.db.execute(f"ALTER TABLE {t} ADD COLUMN portions INTEGER")
         for r in self.db.execute("SELECT id, name FROM dishes WHERE short IS NULL").fetchall():
             self.db.execute("UPDATE dishes SET short=? WHERE id=?", (short_name(r["name"]), r["id"]))
         if not self.db.execute("SELECT 1 FROM lists WHERE kind='shop'").fetchone():
@@ -677,7 +680,7 @@ class Store:
             self._set_packs(entry_id, e, qtymod.packs_for(total, e["pack_amount"]) if parts else 1)
             return
         self.x("UPDATE entries SET qty=? WHERE id=?",
-               (qtymod.combine([x for p in parts for x in qtymod.split_parts(p["qty"])]), entry_id))
+               (qtymod.combine([x for p in parts for x in qtymod.split_parts(p["qty"])], whole=True), entry_id))
 
     def set_pack(self, item_id, amount, unit):
         """Feste Packungsgroesse setzen (amount None = keine) und offene Eintraege umrechnen."""
@@ -1005,11 +1008,16 @@ class Store:
                               "dish": r["dish"] or r["title"],
                               "ingredients": json.loads(r["ingredients"]) if r["ingredients"] else [],
                               "lines": json.loads(r["lines"]) if r["lines"] else None,
-                              "url": r["url"], "image": r["image"], "servings": r["servings"],
+                              "url": r["url"], "image": r["image"], "servings": r["servings"], "portions": r["portions"],
                               "on_list": f"meal:{r['id']}" in on,
                               "bought": f"meal:{r['id']}" in bought and f"meal:{r['id']}" not in on})
             out.append({"day": k, "extra": k.endswith("#extra"), "meals": meals})
         return out
+
+    def _factor(self, meal_id, dish):
+        """Geplante Portionen im Verhaeltnis zum Rezept (Rezept fuer 8, geplant fuer 4 -> 0,5)"""
+        m = self.one("SELECT portions FROM meals WHERE id=?", (meal_id,))
+        return m["portions"] / dish["servings"] if m and m["portions"] and dish["servings"] else 1
 
     def _upsert_dish(self, title, ingredients, url=None, image=None, servings=None):
         dish = self.one("SELECT * FROM dishes WHERE name=? COLLATE NOCASE", (title,))
@@ -1039,8 +1047,10 @@ class Store:
         merge = merge or {}
         label = dish["short"] or short_name(dish["name"])
         grouped = {}                       # gleicher Artikel mehrfach im Rezept -> ein Anteil
+        factor = self._factor(meal_id, dish)
         for line in lines:
             name, qty = self.ingredient(line)
+            qty = qtymod.scale(qty, factor)
             if not name:
                 continue
             if merge.get(line):                # zusammengelegt: fuer naechstes Mal merken
@@ -1059,7 +1069,7 @@ class Store:
         return result
 
     def save_meal(self, meal_id, day, title, ingredients=None, add_to_list=True, user=None,
-                  add_lines=None, url=None, image=None, servings=None, merge=None):
+                  add_lines=None, url=None, image=None, servings=None, merge=None, portions=None):
         """Neue Mahlzeit (meal_id None) an 'day' anlegen oder bestehende aendern.
         Gibt {'id', 'added', 'summed', 'removed'} zurueck."""
         title = (title or "").strip()
@@ -1079,6 +1089,10 @@ class Store:
             pos = self.one("SELECT COALESCE(MAX(pos),-1)+1 n FROM meals WHERE day=?", (day,))["n"]
             mid = self.x("INSERT INTO meals(day,pos,dish_id,title) VALUES(?,?,?,?)", (day, pos, dish["id"], dish["name"]))
         result["id"] = mid
+        if portions and dish["servings"]:
+            portions = max(1, min(99, int(portions)))
+            self.x("UPDATE meals SET portions=? WHERE id=?", (portions, mid))
+            self.x("UPDATE dishes SET portions=? WHERE id=?", (portions, dish["id"]))      # Vorauswahl beim naechsten Mal
         if add_to_list:
             self._add_meal_lines(mid, dish, add_lines if add_lines is not None else ingredients, user, merge, result)
             if add_lines is not None:
@@ -1108,7 +1122,7 @@ class Store:
                 "image": d["image"], "servings": d["servings"],
                 "rows": [{"qty": q, "text": t} for q, t in (split_line(l) for l in lines)]}
 
-    def update_dish(self, dish_id, name, short, ingredients, url=None, user=None):
+    def update_dish(self, dish_id, name, short, ingredients, url=None, user=None, servings=None):
         d = self.one("SELECT * FROM dishes WHERE id=?", (dish_id,))
         if not d:
             raise ValueError("Rezept nicht gefunden")
@@ -1121,6 +1135,8 @@ class Store:
         self.x("UPDATE dishes SET name=?, short=?, ingredients=?, url=? WHERE id=?",
                (name, (short or "").strip() or short_name(name), json.dumps(new_all, ensure_ascii=False),
                 (url or "").strip() or None, dish_id))
+        if servings:
+            self.x("UPDATE dishes SET servings=? WHERE id=?", (max(1, min(99, int(servings))), dish_id))
         self.x("UPDATE meals SET title=? WHERE dish_id=?", (name, dish_id))
         dish = self.one("SELECT * FROM dishes WHERE id=?", (dish_id,))
         # Einkaufsliste nachziehen fuer Mahlzeiten, deren Zutaten schon draufstehen
@@ -1142,7 +1158,7 @@ class Store:
     def dishes(self):
         return [{"name": d["name"], "short": d["short"] or short_name(d["name"]),
                  "ingredients": json.loads(d["ingredients"] or "[]"), "used": d["used"],
-                 "last_used": d["last_used"], "url": d["url"], "image": d["image"], "servings": d["servings"],
+                 "last_used": d["last_used"], "url": d["url"], "image": d["image"], "servings": d["servings"], "portions": d["portions"],
                  "skip": json.loads(d["skip"]) if d["skip"] else None}
                 for d in self.q("SELECT * FROM dishes ORDER BY used DESC, last_used DESC LIMIT 300")]
 

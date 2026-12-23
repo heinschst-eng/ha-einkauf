@@ -634,7 +634,7 @@ class App:
         elif op == "set_meal":
             res.update(db.save_meal(b.get("meal_id"), b.get("day"), b.get("title"), b.get("ingredients"),
                                     b.get("add", True), name, b.get("add_lines"), b.get("url"), b.get("image"),
-                                    b.get("servings"), b.get("merge")))
+                                    b.get("servings"), b.get("merge"), b.get("portions")))
         elif op == "delete_meal":
             res["removed"] = db.delete_meal(int(b["meal_id"]))
         elif op == "get_dish":
@@ -642,7 +642,7 @@ class App:
         elif op == "update_dish":
             try:
                 res.update(db.update_dish(int(b["id"]), b.get("name"), b.get("short"), b.get("ingredients") or [],
-                                          b.get("url"), name))
+                                          b.get("url"), name, b.get("servings")))
             except ValueError as e:
                 return web.json_response({"ok": False, "error": str(e)})
         elif op == "readd":
