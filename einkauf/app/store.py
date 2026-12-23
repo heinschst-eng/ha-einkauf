@@ -279,6 +279,9 @@ class Store:
             self.db.execute("UPDATE stores SET logo_tried=NULL, logo_ver=NULL, logo_type=NULL WHERE logo_type LIKE '%icon%'")
             self.db.execute("UPDATE stores SET logo_tried=NULL WHERE logo_ver IS NULL")
             self.db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('logos_v2','1')")
+        # 'Gibt's hier nicht': bei welchem Markt etwas fehlte und wohin es wanderte
+        self.db.execute("""CREATE TABLE IF NOT EXISTS misses(
+            item_id INTEGER NOT NULL, from_store TEXT, to_store TEXT, entry_id INTEGER, ts REAL)""")
         # Zweitnamen: nach Umbenennen/Zusammenlegen finden Rezepte, Alexa und Eintippen weiter den richtigen Artikel
         self.db.execute("""CREATE TABLE IF NOT EXISTS aliases(
             name TEXT PRIMARY KEY COLLATE NOCASE, item_id INTEGER NOT NULL)""")
@@ -354,7 +357,7 @@ class Store:
             new = name.strip()
             if self.one("SELECT 1 FROM stores WHERE name=? COLLATE NOCASE AND id<>?", (new, store_id)):
                 raise ValueError(f"{new} gibt es schon")
-            for t, c in (("entries", "store"), ("items", "default_store"), ("purchases", "store"), ("sessions", "store")):
+            for t, c in (("entries", "store"), ("items", "default_store"), ("purchases", "store"), ("sessions", "store"), ("misses", "from_store"), ("misses", "to_store")):
                 self.x(f"UPDATE {t} SET {c}=? WHERE {c}=?", (new, st["name"]))
             self.x("UPDATE stores SET name=? WHERE id=?", (new, store_id))
         if zone != "__keep__":
@@ -549,6 +552,7 @@ class Store:
             fill.pop("pack_unit", None)
         if fill:
             self.x(f"UPDATE items SET {','.join(k + '=?' for k in fill)} WHERE id=?", (*fill.values(), dst_id))
+        self.x("UPDATE misses SET item_id=? WHERE item_id=?", (dst_id, src_id))
         if src["pinned"] and not dst["pinned"]:
             self.x("UPDATE items SET pinned=1 WHERE id=?", (dst_id,))
         for e in self.q("SELECT * FROM entries WHERE item_id=? AND done=0", (src_id,)):
@@ -766,6 +770,37 @@ class Store:
             self.x("UPDATE items SET default_store=? WHERE id=?", (data["store"] or None, e["item_id"]))
         if "list_id" in data:
             self.x("UPDATE entries SET list_id=? WHERE id=?", (int(data["list_id"]), entry_id))
+
+    def miss(self, entry_id, from_store, to_store):
+        """Im Markt nicht bekommen -> Eintrag zum anderen Markt. True, wenn das schon oefter so war (dann nachfragen)."""
+        e = self.one("SELECT e.item_id, e.store, i.default_store FROM entries e JOIN items i ON i.id=e.item_id WHERE e.id=?", (entry_id,))
+        if not e:
+            return False
+        self.x("UPDATE entries SET store=? WHERE id=?", (to_store, entry_id))
+        self.x("DELETE FROM misses WHERE entry_id=? AND from_store=?", (entry_id, from_store))
+        self.x("INSERT INTO misses VALUES(?,?,?,?,?)", (e["item_id"], from_store, to_store, entry_id, time.time()))
+        if e["default_store"] == to_store:
+            return False
+        n = self.one("""SELECT COUNT(DISTINCT date(ts,'unixepoch','localtime')) n FROM misses
+                        WHERE item_id=? AND from_store=? AND to_store=?""", (e["item_id"], from_store, to_store))["n"]
+        return n >= 2
+
+    def miss_undo(self, entry_id, store):
+        self.x("UPDATE entries SET store=? WHERE id=?", (store, entry_id))
+        self.x("DELETE FROM misses WHERE entry_id=? AND ts=(SELECT MAX(ts) FROM misses WHERE entry_id=?)", (entry_id, entry_id))
+
+    def miss_answer(self, item_id, from_store, to_store, always):
+        """'Kuenftig immer dort?' – bei Nein wird erst nach zwei weiteren Malen wieder gefragt."""
+        if always:
+            self.x("UPDATE items SET default_store=? WHERE id=?", (to_store, item_id))
+        self.x("DELETE FROM misses WHERE item_id=? AND from_store=? AND to_store=?", (item_id, from_store, to_store))
+
+    def move_targets(self):
+        """{'Aldi': ['Rewe', ...]} – wohin Fehlendes meistens geht (fuer die Reihenfolge der Knoepfe)"""
+        out = {}
+        for r in self.q("SELECT from_store, to_store, COUNT(*) n FROM misses GROUP BY 1,2 ORDER BY n DESC"):
+            out.setdefault(r["from_store"], []).append(r["to_store"])
+        return out
 
     def delete_entry(self, entry_id):
         """Entfernt ohne Kauf. Gibt den alten Stand zurueck, damit 'Rueckgaengig' alles wiederherstellt."""

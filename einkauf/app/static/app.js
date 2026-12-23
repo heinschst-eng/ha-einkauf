@@ -191,14 +191,14 @@ window.addEventListener("popstate", () => {
 });
 
 // Eigene Rueckfragen statt Browser-Fenster: ask() -> true/false, askText() -> Text oder null
-function dialog({ title, text, input, ok = "OK", danger = false }) {
+function dialog({ title, text, input, ok = "OK", no = "Abbrechen", danger = false }) {
   return new Promise((resolve) => {
     const wrap = document.createElement("div");
     wrap.className = "dlg-wrap";
     wrap.innerHTML = `<div class="dlg" role="dialog" aria-modal="true">
       ${title ? `<h3>${esc(title)}</h3>` : ""}${text ? `<p>${esc(text)}</p>` : ""}
       ${input !== undefined ? `<input type="text" class="dlg-input" value="${esc(input)}">` : ""}
-      <div class="dlg-actions"><button class="btn-ghost" data-r="0">Abbrechen</button>
+      <div class="dlg-actions"><button class="btn-ghost" data-r="0">${esc(no)}</button>
       <button class="btn ${danger ? "danger" : ""}" data-r="1">${esc(ok)}</button></div></div>`;
     document.body.appendChild(wrap);
     syncHistory();
@@ -295,6 +295,13 @@ async function flushInline() {
   load();
 }
 
+// Andere Maerkte, der uebliche Ausweichmarkt zuerst
+function moveOrder(cur) {
+  const pref = (S.move_targets || {})[cur] || [];
+  const rank = (x) => { const i = pref.indexOf(x); return i < 0 ? 99 : i; };
+  return S.stores.filter((x) => x !== cur).sort((a, b) => rank(a) - rank(b));
+}
+
 function entryDetails(e, list) {
   const rows = [];
   for (const p of e.products || []) {
@@ -319,8 +326,8 @@ function entryDetails(e, list) {
   let move = "";
   if (list.kind === "shop" && S.stores.length > 1) {
     const cur = storeOf(e);
-    move = `<div class="det-label">Bei ${esc(cur)} nicht da? Ab zu:</div>
-      <div class="chips">${S.stores.filter((x) => x !== cur).map((x) => `<button class="chip move" data-move="${e.id}|${esc(x)}">${esc(x)}</button>`).join("")}</div>`;
+    move = `<div class="det-label">Gibt's bei ${esc(cur)} nicht? Ab zu:</div>
+      <div class="chips">${moveOrder(cur).map((x) => `<button class="chip move" data-move="${e.id}|${esc(x)}">${esc(x)}</button>`).join("")}</div>`;
   }
   return `<div class="details" data-details="${e.id}">
     <button class="det-more" data-itemsheet="${e.item_id}" aria-label="Artikel bearbeiten">⋯</button>
@@ -452,10 +459,18 @@ function bindEntries(root, list) {
   $$("[data-move]", root).forEach((b) => (b.onclick = async () => {
     const [id, st] = b.dataset.move.split("|");
     await flushInline();
-    await api({ op: "update_entry", id: +id, data: { store: st } });
+    const e = find(+id), from = storeOf(e), before = e.store;
+    const r = await api({ op: "miss", id: +id, from, to: st });
     openEntry = null;
-    toast(`${find(+id).name} → ${st}`);
+    toast(`${e.name} → ${st}`, async () => { await api({ op: "miss_undo", id: +id, store: before }); load(); });
     load();
+    if (r.ask) {
+      const always = await dialog({ title: `${e.name} immer bei ${st}?`, text: `Gab es bei ${from} jetzt schon mehrmals nicht. Soll es künftig gleich bei ${st} stehen?`,
+        ok: `Immer ${st}`, no: "Nein" });
+      await api({ op: "miss_answer", item_id: e.item_id, from, to: st, always });
+      if (always) toast(`${e.name} steht künftig bei ${st}`);
+      load();
+    }
   }));
 }
 
@@ -1530,10 +1545,10 @@ function scanTarget() {
   if (view === "projects" && projectId) return { listId: projectId, store: null };
   return { listId: S.shop_list_id, store: storeTab && storeTab !== "Alle" ? storeTab : null };
 }
-function startScan(assign) {
+function startScan(assign, enroll = false) {
   if (assign && assign.type) assign = null;     // Klick-Ereignis statt Artikel
   const ext = haExternal();
-  const tgt = scanTarget();
+  const tgt = { ...scanTarget(), enroll: enroll === true };
   if (!ext) return assign ? manualLink(assign) : manualCode(tgt);
   const pw = window.parent;
   scanCtx = { ...tgt, assign, ext, last: null, lastT: 0, orig: pw.externalBus };
@@ -1546,8 +1561,8 @@ function startScan(assign) {
     return scanCtx && scanCtx.orig ? scanCtx.orig(msg) : undefined;
   };
   ext.fireMessage({ type: "bar_code/scan", payload: {
-    title: assign ? `Code für ${assign.name}` : "Barcode scannen",
-    description: assign ? "Barcode oder QR-Code vor die Kamera halten." : "Packung vor die Kamera halten – du kannst mehrere nacheinander scannen.",
+    title: assign ? `Code für ${assign.name}` : tgt.enroll ? "Stammartikel einscannen" : "Barcode scannen",
+    description: assign ? "Barcode oder QR-Code vor die Kamera halten." : `Packung vor die Kamera halten – du kannst mehrere nacheinander scannen.${tgt.enroll ? " Nichts davon kommt auf die Liste." : ""}`,
     alternative_option_label: "Nummer eintippen" } });
 }
 function stopScan(close = true) {
@@ -1574,10 +1589,10 @@ async function onNativeScan(msg) {
   stopScan(true);
 }
 async function handleCode(code, tgt, native = false) {
-  const r = await api({ op: "scan", code, list_id: tgt.listId, store: tgt.store });
+  const r = await api({ op: "scan", code, list_id: tgt.listId, store: tgt.store, enroll: tgt.enroll || undefined });
   vibrate(15);
   if (r.known) {
-    const text = r.added ? `${r.name} hinzugefügt` : `${r.name} steht schon drauf`;
+    const text = tgt.enroll ? (r.already ? `${r.name} ist schon Stammartikel` : `${r.name} ist jetzt Stammartikel`) : r.added ? `${r.name} hinzugefügt` : `${r.name} steht schon drauf`;
     if (native && scanCtx) {
       try { scanCtx.ext.fireMessage({ type: "bar_code/notify", payload: { message: text } }); return "notified"; } catch (e) {}
     }
@@ -1613,13 +1628,14 @@ function openBarcodeSheet(r, tgt) {
     ${info ? `<div class="scan-head">${info.image ? `<img src="${esc(info.image)}" alt="" referrerpolicy="no-referrer">` : ""}
       <div><b>${esc(info.product)}</b><div class="muted">${esc([info.brand, info.qty].filter(Boolean).join(" · "))}</div></div></div>`
       : `<div class="info">Zu ${esc(r.code)} wurde online nichts gefunden. Sag einmal, was es ist – ab dann kennt die App den Code.</div>`}
-    <label>Auf die Liste als</label>
+    <label>${tgt.enroll ? "Artikel" : "Auf die Liste als"}</label>
     <input type="text" id="b-name" value="${esc(suggest)}" autocomplete="off" placeholder="z. B. Milch">
     ${cands.length || info ? `<div class="chips" style="margin-top:8px">${[...new Set([...cands, info && info.name].filter(Boolean))].map((c) =>
       `<button class="chip ${c === suggest ? "on" : ""}" data-n="${esc(c)}">${esc(c)}</button>`).join("")}</div>` : ""}
     <label>Packungsgröße (feste Einheit)</label>
     <input type="text" id="b-qty" value="${esc(info && info.qty || "")}" autocomplete="off" placeholder="z. B. 200 g (optional)">
     <label>Kategorie</label><select id="b-cat">${S.categories.map((c) => `<option value="${c.id}" ${c.id === r.category ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select>
+    ${tgt.enroll ? `<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="b-pin" checked> Stammartikel (immer in der Schnellauswahl)</label>` : ""}
     <div class="info" style="margin-top:12px">Tipp: allgemein benennen („Milch“ statt Markenname), dann landen alle Sorten auf demselben Artikel.</div>
     <div class="sheet-actions"><button class="btn-ghost" id="b-cancel">Abbrechen</button>
       ${haExternal() ? `<button class="btn-ghost" id="b-more">Speichern &amp; weiter</button>` : ""}
@@ -1645,18 +1661,20 @@ function openBarcodeSheet(r, tgt) {
       const k = known(item);
       const res = await api({ op: "assign_barcode", code: r.code, item, list_id: tgt.listId, store: tgt.store,
         product: info && info.product, brand: info && info.brand, image: info && info.image, qty: $("#b-qty", sh).value.trim(),
-        category: k ? null : $("#b-cat", sh).value });
+        category: k ? null : $("#b-cat", sh).value,
+        ...(tgt.enroll ? { add: false, pinned: $("#b-pin", sh).checked } : {}) });
       closeSheet();
-      toast(res.added ? `${item} hinzugefügt` : `${item} steht schon drauf`);
+      toast(tgt.enroll ? `${item} gespeichert` : res.added ? `${item} hinzugefügt` : `${item} steht schon drauf`);
       await load();
-      if (more) startScan();
+      if (more) startScan(null, tgt.enroll);
     };
     $("#b-save", sh).onclick = () => save(false);
     if ($("#b-more", sh)) $("#b-more", sh).onclick = () => save(true);
   });
 }
-$("#scan-btn").onclick = startScan;
-$("#pscan-btn").onclick = startScan;
+$("#scan-btn").onclick = () => startScan();
+$("#pscan-btn").onclick = () => startScan();
+$("#enroll-btn").onclick = () => startScan(null, true);
 
 function renderMerges() {
   const list = S.merge_suggestions || [];
@@ -1683,6 +1701,8 @@ function renderMore() {
   renderMerges();
   renderDishesMore();
 
+  const pins = S.catalog.filter((c) => c.pinned), coded = new Set(S.barcodes.map((b) => b.item_id));
+  $("#enroll-info").textContent = pins.length ? `${pins.length} Stammartikel, ${pins.filter((c) => coded.has(c.id)).length} mit Barcode` : "Noch keine Stammartikel";
   const q = norm($("#catalog-search").value || "");
   const items = S.catalog.filter((c) => !q || norm(c.name).includes(q) || (c.aliases || []).some((a) => norm(a).includes(q))).slice(0, 500);
   $("#catalog").innerHTML = items.length ? `<div class="entries">${items.map((c) => `<div class="entry" data-item="${c.id}">

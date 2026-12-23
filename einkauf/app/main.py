@@ -541,6 +541,7 @@ class App:
             "dishes": db.dishes(),
             "tags": db.tags(),
             "barcodes": db.barcodes(),
+            "move_targets": db.move_targets(),
             "pack_units": qtymod.PACK_UNITS,
             "pending_tag": self.pending_tag if self.pending_tag and time.time() - self.pending_tag["ts"] < 900 else None,
             "tag_learn": max(0, int(self.tag_learn_until - time.time())),
@@ -577,6 +578,12 @@ class App:
             db.uncheck(int(b["id"]))
         elif op == "update_entry":
             db.update_entry(int(b["id"]), b.get("data", {}))
+        elif op == "miss":
+            res["ask"] = db.miss(int(b["id"]), b["from"], b["to"])
+        elif op == "miss_undo":
+            db.miss_undo(int(b["id"]), b.get("store"))
+        elif op == "miss_answer":
+            db.miss_answer(int(b["item_id"]), b["from"], b["to"], bool(b.get("always")))
         elif op == "delete_entry":
             res["snapshot"] = db.delete_entry(int(b["id"]))
         elif op == "restore_entry":
@@ -699,6 +706,14 @@ class App:
             res["tag_id"] = tag_id
         elif op == "delete_tag":
             db.delete_tag(b["tag_id"])
+        elif op == "scan" and b.get("enroll"):       # Stammartikel einpflegen: nichts auf die Liste setzen
+            code = str(b.get("code", "")).strip()
+            bc = db.barcode(code)
+            if not bc:
+                return web.json_response({**res, **await self.lookup_code(code)})
+            it = db.one("SELECT id, pinned FROM items WHERE id=?", (bc["item_id"],))
+            db.update_item(it["id"], {"pinned": 1})
+            res.update({"known": True, "name": bc["name"], "already": bool(it["pinned"])})
         elif op == "scan":
             res.update(await self.scan(str(b.get("code", "")).strip(), b.get("list_id"), b.get("store"), name))
             if not res.get("added"):
@@ -712,6 +727,8 @@ class App:
             if it["pack_amount"] is None and pq and pq[0] > 0:
                 db.set_pack(it["id"], pq[0], pq[1] or "Stück")
                 it = db.one("SELECT * FROM items WHERE id=?", (it["id"],))
+            if b.get("pinned") is not None:
+                db.update_item(it["id"], {"pinned": 1 if b["pinned"] else 0})
             if b.get("add", True):
                 db.count_scan(b["code"])
                 eid, new = db.add_item(int(b.get("list_id") or db.shop_list_id()), it["name"],
@@ -766,6 +783,10 @@ class App:
             fixed = db.one("SELECT pack_amount FROM items WHERE id=?", (bc["item_id"],))["pack_amount"] is not None
             eid, new = db.add_item(list_id, bc["name"], None if ex or fixed else bc["qty"], user, "scan", store=store)
             return {"known": True, "name": bc["name"], "added": new, "already": not new}
+        return await self.lookup_code(code)
+
+    async def lookup_code(self, code):
+        db = self.db
         if not products.valid_code(code):
             return {"known": False, "invalid": True, "code": code}
         info = None

@@ -1,3 +1,7 @@
+## 0.16.0
+- „Gibt's bei Aldi nicht? Ab zu: …“ lernt mit: ab dem zweiten Mal fragt die App, ob der Artikel künftig immer beim anderen Markt stehen soll; mit Rückgängig
+- Mehr > Artikel: „Stammartikel einscannen“ – mehrere Packungen nacheinander scannen, ohne dass etwas auf die Liste kommt
+
 ## 0.15.0
 - Portionen: beim Einplanen eines Rezepts einstellbar, Zutaten und Einkaufsmengen werden umgerechnet; die Auswahl wird je Rezept gemerkt
 - Rezept bearbeiten: hinterlegen, für wie viele Portionen es gedacht ist
