@@ -1,5 +1,6 @@
 """Datenhaltung (SQLite) und Lernlogik."""
 import json
+import math
 import re
 import sqlite3
 import statistics
@@ -15,7 +16,12 @@ DAY = 86400.0
 SESSION_GAP = 45 * 60          # neue Einkaufs-Sitzung nach 45 min Pause
 DONE_KEEP = 18 * 3600          # erledigte Eintraege so lange sichtbar
 FAST_UNDO = 5                  # so schnell zurueckgenommen = Fehlklick, kein Kauf
+ONLY_RECIPE = """EXISTS(SELECT 1 FROM entry_parts p WHERE p.entry_id=e.id AND p.src LIKE 'meal:%')
+                 AND NOT EXISTS(SELECT 1 FROM entry_parts p WHERE p.entry_id=e.id AND p.src NOT LIKE 'meal:%')"""
 SUGGEST_NOW = 0.85             # Anteil des Rhythmus, ab dem ein Artikel "faellig" ist
+# Startwert, bis der eigene Rhythmus gelernt ist: so oft kauft man das ueblicherweise (Tage)
+TYPICAL_DAYS = {"obst": 7, "brot": 7, "milch": 7, "fleisch": 7, "kuehl": 7, "tk": 21, "vorrat": 28, "konserven": 28,
+                "gewuerze": 60, "fruehstueck": 21, "suesses": 14, "getraenke": 10, "drogerie": 35, "haushalt": 45, "tier": 14}
 MIN_PURCHASES = 3              # ab so vielen Kaeufen wird ein Rhythmus gelernt
 
 SCHEMA = """
@@ -279,6 +285,9 @@ class Store:
             self.db.execute("UPDATE stores SET logo_tried=NULL, logo_ver=NULL, logo_type=NULL WHERE logo_type LIKE '%icon%'")
             self.db.execute("UPDATE stores SET logo_tried=NULL WHERE logo_ver IS NULL")
             self.db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('logos_v2','1')")
+        if "recipe" not in {r[1] for r in self.db.execute("PRAGMA table_info(purchases)").fetchall()}:
+            self.db.execute("ALTER TABLE purchases ADD COLUMN recipe INTEGER DEFAULT 0")      # nur fuer ein Rezept gekauft
+            self.db.execute(f"UPDATE purchases SET recipe=1 WHERE id IN (SELECT e.purchase_id FROM entries e WHERE {ONLY_RECIPE})")
         # 'Gibt's hier nicht': bei welchem Markt etwas fehlte und wohin es wanderte
         self.db.execute("""CREATE TABLE IF NOT EXISTS misses(
             item_id INTEGER NOT NULL, from_store TEXT, to_store TEXT, entry_id INTEGER, ts REAL)""")
@@ -844,8 +853,9 @@ class Store:
                 sid = self.x("INSERT INTO sessions(store,user,started,last,learn) VALUES(?,?,?,?,?)",
                              (store, user, now, now, 1 if in_zone else 0))
             pos = self.one("SELECT COUNT(*) c FROM purchases WHERE session_id=?", (sid,))["c"]
-            pid = self.x("INSERT INTO purchases(item_id,store,ts,session_id,position,user) VALUES(?,?,?,?,?,?)",
-                         (e["item_id"], store, now, sid, pos, user))
+            pid = self.x("INSERT INTO purchases(item_id,store,ts,session_id,position,user,recipe) VALUES(?,?,?,?,?,?,?)",
+                         (e["item_id"], store, now, sid, pos, user,
+                          1 if self.one(f"SELECT 1 FROM entries e WHERE e.id=? AND {ONLY_RECIPE}", (entry_id,)) else 0))
         self.x("UPDATE entries SET done=1, done_by=?, done_at=?, purchase_id=? WHERE id=?", (user, now, pid, entry_id))
 
     def uncheck(self, entry_id):
@@ -948,13 +958,39 @@ class Store:
         days = max(2.0, 0.35 * (interval or 7))
         self.x("INSERT OR REPLACE INTO snoozes(item_id,until) VALUES(?,?)", (item_id, time.time() + days * DAY))
 
-    def frequent(self, limit=16):
-        """Haeufig gekaufte Artikel (Stammartikel) fuer die Schnellauswahl."""
-        return self.q("""
-          SELECT i.id item_id, i.name, i.category, i.pinned, COUNT(DISTINCT date(p.ts,'unixepoch','localtime')) n
-          FROM items i LEFT JOIN purchases p ON p.item_id=i.id AND p.ts>?
-          GROUP BY i.id HAVING n>0 OR i.pinned=1
-          ORDER BY i.pinned DESC, n DESC, i.name LIMIT ?""", (time.time() - 120 * DAY, limit))
+    def frequent(self, limit=12):
+        """Stammartikel: von selbst aus Haeufigkeit und Rhythmus. Gerade Gekauftes fehlt, bald Faelliges steht vorn,
+        lange nicht mehr Gekauftes verschwindet. Nur fuers Rezept Gekauftes zaehlt wenig."""
+        now = time.time()
+        snoozed = {r["item_id"] for r in self.q("SELECT item_id FROM snoozes WHERE until>?", (now,))}
+        days = {}
+        for r in self.q("""SELECT item_id, date(ts,'unixepoch','localtime') d, MAX(ts) ts, MIN(COALESCE(recipe,0)) recipe
+                           FROM purchases WHERE ts>? GROUP BY 1, 2 ORDER BY 3""", (now - 365 * DAY,)):
+            days.setdefault(r["item_id"], []).append(r)
+        out = []
+        for it in self.q("SELECT * FROM items"):
+            buys = days.get(it["id"])
+            if not buys or it["id"] in snoozed:
+                continue
+            typical = TYPICAL_DAYS.get(it["category"], 21)
+            gaps = [max(1.0, (y["ts"] - x["ts"]) / DAY) for x, y in zip(buys, buys[1:])][-6:]
+            if len(buys) >= MIN_PURCHASES:
+                interval = statistics.median(gaps)
+            elif it["interval_days"]:
+                interval = float(it["interval_days"])
+            else:                              # noch wenig bekannt: uebliche Haltbarkeit der Kategorie als Startwert
+                interval = (gaps[0] + typical) / 2 if gaps else typical
+            since = (now - buys[-1]["ts"]) / DAY
+            ready = (since + 2) / interval     # 2 Tage Vorlauf bis zum Einkauf
+            if ready < 0.6:
+                continue
+            often = math.log1p(sum((0.3 if x["recipe"] else 1.0) * 0.5 ** ((now - x["ts"]) / DAY / 90) for x in buys))
+            score = often * min(1.0, ready) * min(1.0, 3 * interval / max(since, 0.1))
+            if score >= 0.3:
+                out.append({"item_id": it["id"], "name": it["name"], "category": it["category"],
+                            "n": len(buys), "score": round(score, 2)})
+        out.sort(key=lambda x: (-x["score"], x["name"].lower()))
+        return out[:limit]
 
     # ------------------------------------------------------------ learning: walking order
     def order_model(self, store):

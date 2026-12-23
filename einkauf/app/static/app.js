@@ -733,7 +733,6 @@ async function openItemSheet(itemId) {
     <label>Feste Einheit</label>${packFields("i", item.pack_amount_ui, item.pack_unit_ui, true)}
     <label>Rhythmus</label><div class="info">${rhythm}</div>
     <input type="number" id="i-int" min="0" step="1" value="${item.interval_days || ""}" placeholder="eigener Rhythmus in Tagen (optional)" style="margin-top:8px">
-    <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="i-pin" ${item.pinned ? "checked" : ""}> Stammartikel (immer in der Schnellauswahl)</label>
     <label>Barcode, QR-Code &amp; NFC</label>
     <div id="i-codes" data-item="${item.id}">${codesHtml(item)}</div>
     <div class="code-actions">
@@ -761,7 +760,7 @@ async function openItemSheet(itemId) {
       if (String(pk.amount) !== String(item.pack_amount_ui ?? null) || pk.unit !== (item.pack_unit_ui ?? null))
         await api({ op: "set_pack", item_id: item.id, amount: pk.amount, unit: pk.unit });
       const r = await api({ op: "update_item", item_id: item.id, data: { name: $("#i-name").value.trim() || item.name, category: $("#i-cat").value,
-        default_store: store || null, interval_days: $("#i-int").value, pinned: $("#i-pin").checked ? 1 : 0 } });
+        default_store: store || null, interval_days: $("#i-int").value } });
       if (r.conflict) {
         if (!(await dialog({ title: `„${r.conflict}“ gibt es schon`, ok: "Zusammenführen",
           text: `Beide Artikel zu „${r.conflict}“ zusammenführen? Einträge auf der Liste, Käufe, Barcodes und Tags von „${item.name}“ wandern mit.` }))) return;
@@ -1320,7 +1319,7 @@ function renderWeekLists() {
   if (da) da.onclick = async () => { for (const s of due) await api({ op: "add_item", name: s.name, source: "vorschlag" }); toast(`${due.length} Artikel auf die Liste`); load(); };
 
   $("#week-frequent").innerHTML = S.frequent.length ? S.frequent.map((f) => `<button class="chip ${openIds.has(f.item_id) ? "on" : ""}" data-f="${esc(f.name)}" data-id="${f.item_id}">${openIds.has(f.item_id) ? "✓ " : "+ "}${esc(f.name)}</button>`).join("")
-    : `<span class="muted">Erscheinen, sobald ihr ein paar Mal eingekauft habt.</span>`;
+    : `<span class="muted">Gerade nichts. Was ihr oft kauft, erscheint hier von selbst, sobald es wieder dran ist.</span>`;
   $$("#week-frequent [data-f]").forEach((b) => (b.onclick = async () => {
     if (b.classList.contains("on")) return;
     vibrate(8); await api({ op: "add_item", name: b.dataset.f }); load();
@@ -1561,7 +1560,7 @@ function startScan(assign, enroll = false) {
     return scanCtx && scanCtx.orig ? scanCtx.orig(msg) : undefined;
   };
   ext.fireMessage({ type: "bar_code/scan", payload: {
-    title: assign ? `Code für ${assign.name}` : tgt.enroll ? "Stammartikel einscannen" : "Barcode scannen",
+    title: assign ? `Code für ${assign.name}` : tgt.enroll ? "Artikel einscannen" : "Barcode scannen",
     description: assign ? "Barcode oder QR-Code vor die Kamera halten." : `Packung vor die Kamera halten – du kannst mehrere nacheinander scannen.${tgt.enroll ? " Nichts davon kommt auf die Liste." : ""}`,
     alternative_option_label: "Nummer eintippen" } });
 }
@@ -1592,7 +1591,7 @@ async function handleCode(code, tgt, native = false) {
   const r = await api({ op: "scan", code, list_id: tgt.listId, store: tgt.store, enroll: tgt.enroll || undefined });
   vibrate(15);
   if (r.known) {
-    const text = tgt.enroll ? (r.already ? `${r.name} ist schon Stammartikel` : `${r.name} ist jetzt Stammartikel`) : r.added ? `${r.name} hinzugefügt` : `${r.name} steht schon drauf`;
+    const text = tgt.enroll ? `${r.name} ist schon erfasst` : r.added ? `${r.name} hinzugefügt` : `${r.name} steht schon drauf`;
     if (native && scanCtx) {
       try { scanCtx.ext.fireMessage({ type: "bar_code/notify", payload: { message: text } }); return "notified"; } catch (e) {}
     }
@@ -1635,7 +1634,6 @@ function openBarcodeSheet(r, tgt) {
     <label>Packungsgröße (feste Einheit)</label>
     <input type="text" id="b-qty" value="${esc(info && info.qty || "")}" autocomplete="off" placeholder="z. B. 200 g (optional)">
     <label>Kategorie</label><select id="b-cat">${S.categories.map((c) => `<option value="${c.id}" ${c.id === r.category ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select>
-    ${tgt.enroll ? `<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="b-pin" checked> Stammartikel (immer in der Schnellauswahl)</label>` : ""}
     <div class="info" style="margin-top:12px">Tipp: allgemein benennen („Milch“ statt Markenname), dann landen alle Sorten auf demselben Artikel.</div>
     <div class="sheet-actions"><button class="btn-ghost" id="b-cancel">Abbrechen</button>
       ${haExternal() ? `<button class="btn-ghost" id="b-more">Speichern &amp; weiter</button>` : ""}
@@ -1662,7 +1660,7 @@ function openBarcodeSheet(r, tgt) {
       const res = await api({ op: "assign_barcode", code: r.code, item, list_id: tgt.listId, store: tgt.store,
         product: info && info.product, brand: info && info.brand, image: info && info.image, qty: $("#b-qty", sh).value.trim(),
         category: k ? null : $("#b-cat", sh).value,
-        ...(tgt.enroll ? { add: false, pinned: $("#b-pin", sh).checked } : {}) });
+        ...(tgt.enroll ? { add: false } : {}) });
       closeSheet();
       toast(tgt.enroll ? `${item} gespeichert` : res.added ? `${item} hinzugefügt` : `${item} steht schon drauf`);
       await load();
@@ -1701,13 +1699,13 @@ function renderMore() {
   renderMerges();
   renderDishesMore();
 
-  const pins = S.catalog.filter((c) => c.pinned), coded = new Set(S.barcodes.map((b) => b.item_id));
-  $("#enroll-info").textContent = pins.length ? `${pins.length} Stammartikel, ${pins.filter((c) => coded.has(c.id)).length} mit Barcode` : "Noch keine Stammartikel";
+  const coded = new Set(S.barcodes.map((b) => b.item_id));
+  $("#enroll-info").textContent = `${coded.size} von ${S.catalog.length} mit Barcode`;
   const q = norm($("#catalog-search").value || "");
   const items = S.catalog.filter((c) => !q || norm(c.name).includes(q) || (c.aliases || []).some((a) => norm(a).includes(q))).slice(0, 500);
   $("#catalog").innerHTML = items.length ? `<div class="entries">${items.map((c) => `<div class="entry" data-item="${c.id}">
       <span class="dot" style="background:${catColor(c.category)}"></span>
-      <div class="main"><div class="name">${esc(c.name)}${c.pinned ? ' <span class="badge-src">Stamm</span>' : ""}</div>
+      <div class="main"><div class="name">${esc(c.name)}</div>
       <div class="meta">${esc(catName(c.category))}${c.default_store ? " · " + esc(c.default_store) : ""}${c.interval_days ? " · alle " + c.interval_days + " T." : ""}</div></div>
       <span class="edit">›</span></div>`).join("")}</div>` : `<p class="muted">Keine Artikel.</p>`;
   $$("#catalog [data-item]").forEach((el) => (el.onclick = () => openItemSheet(+el.dataset.item)));

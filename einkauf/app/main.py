@@ -706,14 +706,12 @@ class App:
             res["tag_id"] = tag_id
         elif op == "delete_tag":
             db.delete_tag(b["tag_id"])
-        elif op == "scan" and b.get("enroll"):       # Stammartikel einpflegen: nichts auf die Liste setzen
+        elif op == "scan" and b.get("enroll"):       # Artikel einpflegen: nichts auf die Liste setzen
             code = str(b.get("code", "")).strip()
             bc = db.barcode(code)
             if not bc:
                 return web.json_response({**res, **await self.lookup_code(code)})
-            it = db.one("SELECT id, pinned FROM items WHERE id=?", (bc["item_id"],))
-            db.update_item(it["id"], {"pinned": 1})
-            res.update({"known": True, "name": bc["name"], "already": bool(it["pinned"])})
+            return web.json_response({**res, "known": True, "name": bc["name"]})
         elif op == "scan":
             res.update(await self.scan(str(b.get("code", "")).strip(), b.get("list_id"), b.get("store"), name))
             if not res.get("added"):
@@ -727,8 +725,6 @@ class App:
             if it["pack_amount"] is None and pq and pq[0] > 0:
                 db.set_pack(it["id"], pq[0], pq[1] or "Stück")
                 it = db.one("SELECT * FROM items WHERE id=?", (it["id"],))
-            if b.get("pinned") is not None:
-                db.update_item(it["id"], {"pinned": 1 if b["pinned"] else 0})
             if b.get("add", True):
                 db.count_scan(b["code"])
                 eid, new = db.add_item(int(b.get("list_id") or db.shop_list_id()), it["name"],

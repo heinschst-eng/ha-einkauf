@@ -25,7 +25,7 @@ event_data:
 
 ## Barcodes
 
-Stammartikel einpflegen: Mehr > Artikel > „Stammartikel einscannen“. Die Packungen nacheinander scannen; nichts davon kommt auf die Liste.
+Artikel einpflegen: Mehr > Artikel > „Artikel einscannen“. Die Packungen nacheinander scannen; nichts davon kommt auf die Liste.
 Auf der Liste neben dem Eingabefeld auf das Strichcode-Symbol tippen. In der Home-Assistant-App öffnet sich deren Scanner. Bekannte Codes kommen sofort auf die Liste, unbekannte werden einmal einem Artikel zugeordnet (Produktdaten aus Open Food Facts). Ohne App: Nummer eintippen.
 
 ## Schnellstart vom Startbildschirm (Android)

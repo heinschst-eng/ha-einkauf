@@ -1,3 +1,7 @@
+## 0.17.0
+- Stammartikel ergeben sich von selbst aus Häufigkeit und Rhythmus: gerade Gekauftes fehlt, bald Fälliges steht vorn, lange nicht Gekauftes verschwindet; nur für ein Rezept Gekauftes zählt wenig
+- Häkchen „Stammartikel“ entfällt; „Artikel einscannen“ pflegt nur noch Barcodes ein
+
 ## 0.16.0
 - „Gibt's bei Aldi nicht? Ab zu: …“ lernt mit: ab dem zweiten Mal fragt die App, ob der Artikel künftig immer beim anderen Markt stehen soll; mit Rückgängig
 - Mehr > Artikel: „Stammartikel einscannen“ – mehrere Packungen nacheinander scannen, ohne dass etwas auf die Liste kommt
