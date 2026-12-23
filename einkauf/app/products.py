@@ -33,6 +33,15 @@ def _clean(name: str, brands: str) -> str:
     return n[:1].upper() + n[1:] if n else ""
 
 
+def tidy(product: str) -> str:
+    """'ALDI King's Crown Tomaten gehackt 400g 0.59€ 1kg 1.48€' -> 'King's Crown Tomaten gehackt'"""
+    t = re.sub(r"\b\d{8,14}\b.*$", "", product or "")
+    t = re.sub(r"\s*\d+[.,]\d+\s*€.*$", "", t)
+    t = re.sub(r"^ALDI\s+", "", t)
+    t = re.sub(r"\s+\d+([.,]\d+)?\s*(g|kg|ml|l)\s*$", "", t, flags=re.I)
+    return re.sub(r"\s{2,}", " ", t).strip(" -,–") or product
+
+
 async def lookup(code: str):
     """-> dict(name, product, brand, qty, image, cats) oder None"""
     base = os.environ.get("PRODUCTS_URL")
@@ -55,7 +64,7 @@ async def lookup(code: str):
             if not (full or generic):
                 continue
             return {
-                "product": full or generic,
+                "product": tidy(full or generic),
                 "name": _clean(generic or full, p.get("brands")) or full or generic,
                 "brand": brand,
                 "qty": pack_qty(p.get("quantity") or ""),

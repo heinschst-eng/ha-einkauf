@@ -22,16 +22,67 @@ const DAYS_LONG = ["Sonntag", "Montag", "Dienstag", "Mittwoch", "Donnerstag", "F
 
 // ---------------------------------------------------------------- Server
 async function api(body) {
-  const r = await fetch("api/do", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  let r;
+  try { r = await fetch("api/do", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); }
+  catch (e) { if (!body.quiet) toast("Keine Verbindung – nicht gespeichert"); throw Object.assign(new Error("offline"), { offline: true }); }
+  if (r.status >= 502 && r.status <= 504) { if (!body.quiet) toast("Keine Verbindung – nicht gespeichert"); throw Object.assign(new Error("offline"), { offline: true }); }
   if (!r.ok) { toast("Fehler: " + (await r.text())); throw new Error(r.status); }
   return r.json();
 }
+
+// Funkloch im Markt: Abhaken wird auf dem Handy gemerkt und nachgereicht, sobald wieder Netz da ist
+let offline = false, waiting = [];
+try { waiting = JSON.parse(localStorage.getItem("einkauf-warteschlange") || "[]"); } catch (e) {}
+const saveWaiting = () => { try { localStorage.setItem("einkauf-warteschlange", JSON.stringify(waiting)); } catch (e) {} };
+async function checkOp(op, id, store) {
+  const body = { op, id, store, ts: Date.now() / 1000, in_zone: !!S.me.in_zone, quiet: true };
+  if (!waiting.length) {
+    try { return await api(body); } catch (e) { if (!e.offline) throw e; }
+  }
+  const had = waiting.length;
+  waiting = waiting.filter((w) => w.id !== id);
+  if (op === "check" || waiting.length === had) waiting.push(body);     // Haken + Rueckgaengig heben sich auf
+  saveWaiting(); offline = true; applyWaiting(); render();
+  return { queued: true };
+}
+function applyWaiting() {
+  for (const w of waiting) for (const l of S.lists) {
+    const e = l.entries.find((x) => x.id === w.id);
+    if (e) { e.done = w.op === "check" ? 1 : 0; e.done_at = w.ts; e.done_by = S.me.name; }
+  }
+}
+let flushing = false;
+async function flushWaiting() {
+  if (flushing || !waiting.length) return;
+  flushing = true;
+  try {
+    while (waiting.length) {
+      const w = waiting[0];
+      try { await api(w); } catch (e) { if (e.offline) return; }
+      waiting = waiting.filter((x) => x !== w); saveWaiting();
+    }
+    toast("Wieder verbunden – alles nachgetragen");
+    load();
+  } finally { flushing = false; }
+}
+setInterval(() => { if (offline || waiting.length) load(); }, 6000);
 let loading = null, again = false, bootVersion = null;
 async function load() {
   if (loading) { again = true; return loading; }
   loading = (async () => {
-    const r = await fetch(`api/state?week=${weekOffset}`, { cache: "no-store" });
-    S = await r.json();
+    let st;
+    try {
+      const r = await fetch(`api/state?week=${weekOffset}`, { cache: "no-store" });
+      if (!r.ok) throw new Error(r.status);
+      st = await r.json();
+    } catch (e) { offline = true; if (S) renderStatus(); return; }
+    offline = false;
+    const hadStores = S ? S.me.stores || [] : [];
+    S = st;
+    // Ankunft am Markt: passenden Reiter waehlen (auch wenn die App schon offen war)
+    const nowStores = S.me.stores || [];
+    if (nowStores.length && !nowStores.some((x) => hadStores.includes(x))) storeTab = hereTab();
+    if (waiting.length) { applyWaiting(); flushWaiting(); }
     if (bootVersion === null) bootVersion = S.asset_version;
     else if (S.asset_version && S.asset_version !== bootVersion && !editingInline() && $("#sheet").hidden
              && document.activeElement !== addInput) { location.reload(); return; }   // neue Version eingespielt
@@ -51,7 +102,17 @@ function connectWs() {
   ws.onopen = reloadSoon;
   ws.onclose = () => setTimeout(connectWs, 3000);
 }
-document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
+// Markt vor Ort, fuer den etwas auf der Liste steht (sonst "Alle")
+function hereTab() {
+  const open = shopList().entries.filter((e) => !e.done);
+  return (S.me.stores || []).find((st) => open.some((e) => storeOf(e) === st)) || (S.me.stores || [])[0] || "Alle";
+}
+let hiddenAt = 0;
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) { hiddenAt = Date.now(); return; }
+  if (hiddenAt && Date.now() - hiddenAt > 30 * 60000) weekOffset = 0;      // nach einer Pause wieder die aktuelle Woche
+  load();
+});
 
 // ---------------------------------------------------------------- Helpers
 const catColor = (id) => (S.categories.find((c) => c.id === id) || {}).color || "#999";
@@ -95,21 +156,28 @@ $("#sheet").addEventListener("focusout", () => setTimeout(() => {
 
 // Zuruecktaste (Android/HA-App): schliesst erst Fenster, Rueckfragen, aufgeklappte Zeilen, dann zurueck zur Liste.
 // Solange etwas offen ist, liegt genau ein eigener Eintrag im Verlauf.
-let layered = false, ignorePop = 0;
+let layered = false, popPending = false, backT = null;
 function anythingOpen() {
   return !$("#sheet").hidden || !!$(".dlg-wrap") || view !== "list" || openEntry !== null;
 }
+// history.back() wirkt verzoegert: deshalb erst kurz abwarten (Fenster zu -> naechstes auf) und nie zwei Schritte gleichzeitig
 function syncHistory() {
-  const need = anythingOpen();
-  if (need && !layered) { history.pushState({ einkauf: 1 }, ""); layered = true; }
-  else if (!need && layered) { layered = false; ignorePop++; history.back(); }
+  if (popPending) return;                       // popstate gleicht danach ab
+  clearTimeout(backT);
+  if (anythingOpen()) {
+    if (!layered) { history.pushState({ einkauf: 1 }, ""); layered = true; }
+  } else if (layered) {
+    backT = setTimeout(() => {
+      if (anythingOpen() || !layered || popPending) return;
+      layered = false; popPending = true;
+      history.back();
+      setTimeout(() => { if (popPending) { popPending = false; syncHistory(); } }, 800);
+    }, 60);
+  }
 }
 window.addEventListener("popstate", () => {
-  if (ignorePop) {
-    ignorePop--;
-    if (anythingOpen() && !layered) { history.pushState({ einkauf: 1 }, ""); layered = true; }
-    return;
-  }
+  if (popPending) { popPending = false; syncHistory(); return; }
+  clearTimeout(backT);
   layered = false;
   const dlg = $$(".dlg-wrap").pop();
   if (dlg) $('[data-r="0"]', dlg).click();
@@ -117,7 +185,7 @@ window.addEventListener("popstate", () => {
   else if (openEntry !== null) collapseEntry();
   else if (view === "projects" && projectId) { projectId = null; renderProjects(); renderStatus(); }
   else if (view !== "list") $('#tabbar [data-view="list"]').click();
-  if (anythingOpen() && !layered) { history.pushState({ einkauf: 1 }, ""); layered = true; }
+  syncHistory();
 });
 
 // Eigene Rueckfragen statt Browser-Fenster: ask() -> true/false, askText() -> Text oder null
@@ -150,7 +218,7 @@ function fmtEvery(d) { return d <= 1 ? "jeden Tag" : `alle ${Math.round(d)} Tage
 // ---------------------------------------------------------------- Render
 function render() {
   if (!S) return;
-  if (storeTab === null) storeTab = S.me.in_zone ? S.stores[0] : "Alle";
+  if (storeTab === null) storeTab = hereTab();
   renderStatus();
   renderPending();
   if (editingInline() && (view === "list" || view === "projects")) { pendingRender = true; return; }
@@ -169,7 +237,8 @@ function renderStatus() {
   const p = [];
   if (S.me.in_zone) p.push(`<span class="pill live">Einkaufsmodus</span>`);
   for (const o of S.others) if (o.in_zone) p.push(`<span class="pill live">${esc(o.name)} kauft ein</span>`);
-  if (!S.ha) p.push(`<span class="pill off">ohne HA</span>`);
+  if (offline) p.push(`<span class="pill off">kein Netz${waiting.length ? ` · ${waiting.length} gemerkt` : ""}</span>`);
+  else if (!S.ha) p.push(`<span class="pill off">ohne HA</span>`);
   $("#status").innerHTML = p.join("");
   $("#title").textContent = { list: "Einkauf", week: "Woche", projects: "Projekte", more: "Mehr" }[view];
 }
@@ -330,18 +399,26 @@ function bindEntries(root, list) {
       if (!e) return;
       if (ev.target.closest(".box")) {           // nur der Kreis hakt ab
         vibrate();
-        if (e.done) { await api({ op: "readd", id }); toast(`${e.name} wieder auf der Liste`); load(); return; }
+        if (e.done) {
+          const had = list.entries.some((x) => !x.done && x.item_id === e.item_id);
+          const r = await api({ op: "readd", id });
+          toast(had ? `${e.name} steht schon drauf` : `${e.name} wieder auf der Liste`,
+            had || r.id === id ? null : async () => { await api({ op: "delete_entry", id: r.id }); load(); });
+          load(); return;
+        }
         el.classList.add("done", "leaving");
         if (openEntry === id) inlineDirty = null;
         await flushInline();
         openEntry = null;
         const store = list.kind === "shop" && storeTab !== "Alle" ? storeTab : null;
-        await api({ op: "check", id, store });
-        toast(`${e.name} erledigt`, async () => { await api({ op: "uncheck", id }); load(); });
+        const r = await checkOp("check", id, store);
+        if (r.dropped) toast(`${e.name} wieder entfernt`);
+        else toast(r.queued ? `${e.name} erledigt (kein Netz, wird nachgetragen)` : `${e.name} erledigt`,
+          async () => { await checkOp("uncheck", id); load(); });
         load();
         return;
       }
-      if (e.done) { await api({ op: "readd", id }); toast(`${e.name} wieder auf der Liste`); load(); return; }
+      if (e.done) return;                        // Verlauf: nur der Kreis setzt wieder auf die Liste
       await flushInline();
       openEntry = openEntry === id ? null : id;   // Zeile: Details auf/zu, andere klappen zu
       render();
@@ -397,7 +474,7 @@ function renderShop() {
   const counts = Object.fromEntries(S.stores.map((s) => [s, open.filter((e) => storeOf(e) === s).length]));
 
   // Alle Maerkte in einer waagerecht scrollbaren Zeile: mit Artikeln und vor Ort zuerst, leere blass dahinter
-  const hereStores = S.me.in_zone ? S.store_rows.filter((r) => r.zone_name && r.zone_name === S.me.zone).map((r) => r.name) : [];
+  const hereStores = S.me.stores || [];
   if (storeTab !== "Alle" && !S.stores.includes(storeTab)) storeTab = "Alle";
   const busy = (st) => counts[st] > 0 || hereStores.includes(st);
   const tabs = ["Alle", ...S.stores.filter(busy), ...S.stores.filter((st) => !busy(st))];
@@ -423,14 +500,14 @@ function renderShop() {
     const learned = S.learned_sessions[s];
     html += `<div class="group">${storeTab === "Alle" ? `<div class="group-title"><b>${esc(s)}</b><small>${ids.length} Artikel</small></div>` : ""}
       <div class="entries">${ids.map((id) => entryRow(byId[id], {}, list)).join("")}</div>
-      ${storeTab !== "Alle" ? `<div class="muted" style="font-size:12px;margin:6px 4px">${learned ? `Sortiert nach eurem Laufweg (${learned} Einkäufe gelernt)` : "Sortiert nach Kategorie – lernt mit jedem Einkauf euren Laufweg"}</div>` : ""}
+      ${storeTab !== "Alle" ? `<div class="muted" style="font-size:12px;margin:6px 4px">${learned ? `Sortiert nach eurem Laufweg (${learned} ${learned === 1 ? "Einkauf" : "Einkäufe"} gelernt)` : "Sortiert nach Kategorie – lernt mit jedem Einkauf euren Laufweg"}</div>` : ""}
     </div>`;
   }
   if (!open.length) html = `<div class="empty"><b>Alles erledigt</b>Oben eintippen, was fehlt.</div>`;
   else if (!html) html = `<div class="empty"><b>Nichts für ${esc(storeTab)}</b>Was du jetzt eintippst, landet bei ${esc(storeTab)}.</div>`;
   const hist = (storeTab === "Alle" ? done : done.filter((e) => storeOf(e) === storeTab)).slice(0, 50);
   if (hist.length) {
-    html += `<div class="group-title hist-title"><b>Zuletzt erledigt</b><small>antippen = wieder drauf</small></div>
+    html += `<div class="group-title hist-title"><b>Zuletzt erledigt</b><small>Kreis antippen = wieder drauf</small></div>
       <div class="entries history">${hist.map((e) => entryRow(e, { noEdit: true })).join("")}</div>`;
   }
   $("#shop-list").innerHTML = html;
@@ -554,9 +631,10 @@ function similar(a, b) {          // Bigramm-Aehnlichkeit 0..1
   for (const [k, n] of A) hit += Math.min(n, B.get(k) || 0);
   return (2 * hit) / (a.length + b.length - 2);
 }
+const splitItems = (v) => v.split(/;|,(?!\d)|(?<!\d),/);      // "1,5 l Milch" bleibt zusammen
 function renderAutocomplete() {
   const box = $("#autocomplete");
-  const raw = addInput.value.split(",").pop().trim();
+  const raw = splitItems(addInput.value).pop().trim();
   if (!raw || !S || document.activeElement !== addInput) { box.innerHTML = ""; return; }
   const qtyM = raw.match(/^(\d+[.,]?\d*\s*(x|g|kg|l|ml|stk)?)\s+/i);
   const nameRaw = qtyM ? raw.slice(qtyM[0].length).trim() : raw;
@@ -569,10 +647,10 @@ function renderAutocomplete() {
     const score = n === q ? 3 : n.startsWith(q) ? 2.5 : n.includes(q) || (q.length >= 4 && q.includes(n)) ? 2 : similar(n, q);
     return { e, score };
   }).filter((x) => x.score >= 0.55).sort((a, b) => b.score - a.score).slice(0, 3);
-  const hits = S.catalog.filter((c) => !onIds.has(c.id) && norm(c.name).includes(q))
+  const hits = S.catalog.filter((c) => !onIds.has(c.id) && (norm(c.name).includes(q) || (c.aliases || []).some((a) => norm(a).startsWith(q))))
     .sort((a, b) => (norm(a.name).startsWith(q) ? 0 : 1) - (norm(b.name).startsWith(q) ? 0 : 1) || a.name.length - b.name.length)
     .slice(0, 5);
-  const exact = hits.some((h) => norm(h.name) === q) || onList.some((x) => norm(x.e.name) === q);
+  const exact = S.catalog.some((c) => norm(c.name) === q || (c.aliases || []).some((a) => norm(a) === q)) || onList.some((x) => norm(x.e.name) === q);
   let html = "";
   if (onList.length) html += `<div class="ac-label">${onList.some((x) => x.score >= 2) ? "Schon auf der Liste" : "Ähnlich auf der Liste"}</div>`
     + onList.map((x) => `<button class="onlist" data-jump="${x.e.id}"><span>${esc(x.e.name)}${x.e.qty ? ` <small class="muted">${esc(x.e.qty)}</small>` : ""}</span><span class="muted">ansehen ›</span></button>`).join("");
@@ -583,7 +661,7 @@ function renderAutocomplete() {
   $$("button", box).forEach((b) => (b.onmousedown = (e) => e.preventDefault()));
   $$("[data-jump]", box).forEach((b) => (b.onclick = () => focusEntry(+b.dataset.jump)));
   $$("[data-name], [data-new]", box).forEach((b) => (b.onclick = async () => {
-    const parts = addInput.value.split(",");
+    const parts = splitItems(addInput.value);
     parts.pop();
     parts.push((qtyM ? qtyM[1] + " " : "") + (b.dataset.name || nameRaw));
     addInput.value = parts.join(", ");
@@ -613,7 +691,8 @@ function renderAssist() {
     b.onclick = async () => {
       vibrate(8);
       b.disabled = true;
-      await api({ op: "add_item", name: b.dataset.add, source: b.classList.contains("yes") ? "vorschlag" : "app" });
+      await api({ op: "add_item", name: b.dataset.add, source: b.classList.contains("yes") ? "vorschlag" : "app",
+        store: b.classList.contains("yes") || storeTab === "Alle" ? null : storeTab });
       keepAssist(); load();
     };
   });
@@ -631,6 +710,7 @@ async function openItemSheet(itemId) {
   const stores = ["", ...S.stores];
   openSheet(`<h3>${esc(item.name)}</h3>
     <label>Name</label><input type="text" id="i-name" value="${esc(item.name)}">
+    ${(item.aliases || []).length ? `<label>Auch erkannt als</label><div class="chips">${item.aliases.map((a) => `<button class="chip" data-alias="${esc(a)}">${esc(a)} ✕</button>`).join("")}</div>` : ""}
     <label>Kategorie</label><select id="i-cat">${S.categories.map((c) => `<option value="${c.id}" ${c.id === item.category ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select>
     <label>Standard-Markt</label><div class="chips" id="i-store">${stores.map((s) => `<button class="chip ${(item.default_store || "") === s ? "on" : ""}" data-s="${esc(s)}">${s || "egal"}</button>`).join("")}</div>
     <label>Feste Einheit</label>${packFields("i", item.pack_amount_ui, item.pack_unit_ui, true)}
@@ -648,6 +728,7 @@ async function openItemSheet(itemId) {
   (sh) => {
     let store = item.default_store || "";
     $$("#i-store .chip", sh).forEach((b) => (b.onclick = () => { store = b.dataset.s; $$("#i-store .chip", sh).forEach((x) => x.classList.toggle("on", x === b)); }));
+    $$("[data-alias]", sh).forEach((b) => (b.onclick = async () => { await api({ op: "delete_alias", name: b.dataset.alias }); b.remove(); load(); }));
     bindCodes(sh, item);
     const tgt = { id: item.id, name: item.name };
     $("#i-scan", sh).onclick = () => startScan(tgt);
@@ -757,6 +838,7 @@ async function learnNfcFor(item, btn) {
 // ---------- Woche
 const STAPLES = ["salz", "pfeffer", "salz und pfeffer", "wasser", "öl", "olivenöl", "rapsöl", "sonnenblumenöl", "zucker", "pflanzenöl", "speiseöl"];
 const looksStaple = (line) => {
+  if (/^\s*\d+\s*(prise|msp)/i.test(line)) return true;
   const n = line.toLowerCase().replace(/^(n\.\s*b\.|etwas|nach belieben)\s+/, "").replace(/^[\d.,½¼¾\s-]+(g|kg|ml|l|el|tl|prise\w*|msp\.?)?\s+/, "").split(/[,(]/)[0].trim();
   return STAPLES.includes(n);
 };
@@ -778,7 +860,7 @@ function startEdit(key, data, extra = {}) {
   weekEdit[key] = {
     title: data.title || data.dish || data.name || "", url: data.url || null, image: data.image || null, servings: data.servings || null,
     items: (data.ingredients || []).map((line, i) => ({
-      line, on: data.lines ? data.lines.includes(line) : data.staples ? !data.staples[i] : !looksStaple(line) })),
+      line, on: data.lines ? data.lines.includes(line) : data.skip ? !data.skip.includes(line) && !(looksStaple(line)) : data.staples ? !data.staples[i] : !looksStaple(line) })),
     ...extra,
   };
 }
@@ -810,7 +892,7 @@ function mealHtml(m) {
   let foot;
   if (weekEdit[key]) foot = editorHtml(key);
   else foot = `<div class="meal-foot"><button class="ing-toggle" data-exp="${m.id}">${n ? `${open ? "▾" : "▸"} ${n} ${n === 1 ? "Zutat" : "Zutaten"}` : "Keine Zutaten"}</button>
-      <button class="btn-ghost small ${m.on_list ? "onlist" : ""}" data-tolist="${m.id}">${m.on_list ? "✓ Auf der Liste" : "Auf die Liste …"}</button></div>`
+      <button class="btn-ghost small ${m.on_list || m.bought ? "onlist" : ""}" data-tolist="${m.id}">${m.on_list ? "✓ Auf der Liste" : m.bought ? "✓ Eingekauft" : "Auf die Liste …"}</button></div>`
     + (open && n ? `<div class="ings">${m.ingredients.map((x) => `<span class="chip">${esc(x)}</span>`).join("")}</div>` : "");
   return `<div class="meal" data-meal="${m.id}">
     <div class="dish-row">${m.image ? `<img class="thumb" src="${esc(m.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ""}
@@ -895,7 +977,7 @@ function bindWeek() {
     const v = inp.value.trim();
     if (!v) return;
     const key = inp.dataset.key;
-    v.split(/[,;]+/).map((x) => x.trim()).filter(Boolean).forEach((line) => weekEdit[key].items.push({ line, on: true }));
+    splitItems(v).map((x) => x.trim()).filter(Boolean).forEach((line) => weekEdit[key].items.push({ line, on: true }));
     inp.value = ""; inp.blur(); renderWeek();
     const again = $(`.ing-add[data-key="${key}"]`); if (again) again.focus();
   }));
@@ -1577,7 +1659,7 @@ function renderMore() {
   renderDishesMore();
 
   const q = norm($("#catalog-search").value || "");
-  const items = S.catalog.filter((c) => !q || norm(c.name).includes(q)).slice(0, 80);
+  const items = S.catalog.filter((c) => !q || norm(c.name).includes(q) || (c.aliases || []).some((a) => norm(a).includes(q))).slice(0, 500);
   $("#catalog").innerHTML = items.length ? `<div class="entries">${items.map((c) => `<div class="entry" data-item="${c.id}">
       <span class="dot" style="background:${catColor(c.category)}"></span>
       <div class="main"><div class="name">${esc(c.name)}${c.pinned ? ' <span class="badge-src">Stamm</span>' : ""}</div>

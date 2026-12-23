@@ -8,7 +8,7 @@ QTY_RE = re.compile(r"^\s*(?:ca\.?\s*)?(\d+(?:[.,]\d+)?|[½¼¾⅓⅔]|\d+\s*/\s
 UNITS = {
     "g": ("g", 1), "gr": ("g", 1), "gramm": ("g", 1), "kg": ("g", 1000), "mg": ("g", 0.001),
     "ml": ("ml", 1), "cl": ("ml", 10), "dl": ("ml", 100), "l": ("ml", 1000), "liter": ("ml", 1000),
-    "": ("", 1), "x": ("", 1), "stk": ("", 1), "stück": ("", 1), "st": ("", 1),
+    "": ("", 1), "x": ("", 1), "pcs": ("", 1), "pc": ("", 1), "stücke": ("", 1), "stk": ("", 1), "stück": ("", 1), "st": ("", 1),
 }
 # Zaehleinheiten: Normalform (Einzahl, Mehrzahl)
 COUNT = {
@@ -17,7 +17,7 @@ COUNT = {
     "prise": ("Prise", "Prisen"), "prisen": ("Prise", "Prisen"),
     "glas": ("Glas", "Gläser"), "gläser": ("Glas", "Gläser"),
     "packung": ("Packung", "Packungen"), "packungen": ("Packung", "Packungen"),
-    "pck": ("Pck.", "Pck."), "päckchen": ("Päckchen", "Päckchen"), "pkg": ("Pck.", "Pck."),
+    "paket": ("Packung", "Packungen"), "pakete": ("Packung", "Packungen"), "pck": ("Pck.", "Pck."), "päckchen": ("Päckchen", "Päckchen"), "pkg": ("Pck.", "Pck."),
     "flasche": ("Flasche", "Flaschen"), "flaschen": ("Flasche", "Flaschen"),
     "becher": ("Becher", "Becher"), "bund": ("Bund", "Bund"), "el": ("EL", "EL"), "tl": ("TL", "TL"),
     "stange": ("Stange", "Stangen"), "stangen": ("Stange", "Stangen"),
@@ -149,6 +149,10 @@ def need_amount(q, amount, unit, recipe):
         if u in CONTAINERS or (u not in ("g", "ml", "") and abs(amount - 1) < 1e-9):
             return a * amount
         return a
+    if {u, unit} == {"g", "ml"}:
+        return a                      # im Haushalt nah genug: 500 ml passierte Tomaten ~ 500 g
+    if u == "" and recipe and unit in ("g", "ml"):
+        return None                   # '6 Kartoffeln' bei 2,5-kg-Packung: Stueckzahl sagt nichts ueber Packungen
     if u == "" or u in CONTAINERS:
         return a * amount
     return None                       # unvergleichbar (z. B. EL bei 200 g): zaehlt nur, wenn sonst nichts da ist

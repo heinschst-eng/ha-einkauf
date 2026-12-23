@@ -120,6 +120,7 @@ class App:
         self.slug = None
         self.enter_ts = {}          # person -> Zeitpunkt der Ankunft
         self.last_enter_push = {}
+        self.last_partner_push = {}
         self.tag_learn_until = 0
         self.tag_learn_item = None      # NFC direkt fuer einen Artikel anlernen (aus den Stammdaten)
         self.pending_tag = None
@@ -212,6 +213,16 @@ class App:
     def person_in_zone(self, p):
         return bool(p) and self.state_in_zone(self.ha.states.get(p["entity_id"]))
 
+    def stores_at(self, st):
+        """Namen der Maerkte, in deren Zone sich die Person (HA-Zustand) gerade befindet."""
+        if not st:
+            return []
+        zones = (st.get("attributes") or {}).get("in_zones")
+        if zones is None:
+            z = self.zone_names().get(st.get("state"))
+            zones = [z] if z else []
+        return [r["name"] for r in self.db.store_rows() if r["zone"] and r["zone"] in zones]
+
     async def resolve_open_url(self):
         if self.opts.get("open_path"):
             self.open_url = self.opts["open_path"]
@@ -270,17 +281,19 @@ class App:
             self.enter_ts[eid] = now
             await self.changed()
             n_all, per = self.db.open_summary()
-            in_zones = set(((new_st or {}).get("attributes") or {}).get("in_zones") or [])
-            here = [r["name"] for r in self.db.store_rows() if r["zone"] in in_zones] or list(per)
+            here = self.stores_at(new_st) or list(per)
             per = {k: v for k, v in per.items() if k in here}
             n = sum(len(v) for v in per.values())
             if self.opts["notify_enter"] and n and now - self.last_enter_push.get(eid, 0) > 20 * 60:
                 self.last_enter_push[eid] = now
+                log.info("Popup an %s: %d Artikel fuer %s%s", p["name"], n, ", ".join(here), "" if p["notify"] else " (kein Handy zugeordnet)")
                 parts = ", ".join(f"{s} {len(v)}" for s, v in per.items() if v)
                 await self.ha.notify(p["notify"], f"{new}: {n} Artikel auf der Liste", f"{parts} – tippen zum Öffnen",
                                      url=self.open_url, tag="einkauf_zone",
                                      actions=[{"action": "URI", "title": "Liste öffnen", "uri": self.open_url}])
-            if self.opts["notify_partner"]:
+            # hoechstens alle 45 min, sonst nervt jedes Vorbeifahren und jeder GPS-Sprung
+            if self.opts["notify_partner"] and now - self.last_partner_push.get(eid, 0) > 45 * 60:
+                self.last_partner_push[eid] = now
                 for other in persons.values():
                     if other["entity_id"] != eid and other["notify"] and not self.person_in_zone(other):
                         await self.ha.notify(other["notify"], f"{p['name']} ist beim Einkaufen",
@@ -297,6 +310,10 @@ class App:
                 return
             bought = self.db.one("SELECT COUNT(*) c FROM purchases WHERE user=? AND ts>?", (p["name"], since))["c"]
             n, per = self.db.open_summary()
+            left = self.stores_at(old_st)          # nur erinnern, was es in diesem Markt haette geben sollen
+            if left:
+                per = {k: v for k, v in per.items() if k in left}
+                n = sum(len(v) for v in per.values())
             if bought and n:
                 names = [x for v in per.values() for x in v]
                 txt = ", ".join(names[:6]) + (" …" if len(names) > 6 else "")
@@ -379,6 +396,9 @@ class App:
         for r in self.db.q("SELECT code, qty FROM barcodes WHERE qty IS NOT NULL"):
             if products.pack_qty(r["qty"]) != r["qty"]:
                 self.db.x("UPDATE barcodes SET qty=? WHERE code=?", (products.pack_qty(r["qty"]) or None, r["code"]))
+        for r in self.db.q("SELECT code, product FROM barcodes WHERE product IS NOT NULL"):
+            if products.tidy(r["product"]) != r["product"]:
+                self.db.x("UPDATE barcodes SET product=? WHERE code=?", (products.tidy(r["product"]), r["code"]))
         for r in self.db.q("SELECT code FROM barcodes WHERE image IS NULL AND product IS NOT NULL LIMIT 30"):
             info = None
             try:
@@ -498,7 +518,8 @@ class App:
                   if not p or x["entity_id"] != p["entity_id"]]
         days = db.week_days(int(request.query.get("week", 0)))
         return web.json_response({
-            "me": {"name": name, "in_zone": in_zone, "zone": p["state"] if in_zone else None},
+            "me": {"name": name, "in_zone": in_zone, "zone": p["state"] if in_zone else None,
+                   "stores": self.stores_at(self.ha.states.get(p["entity_id"])) if in_zone else []},
             "others": others,
             "ha": self.ha.connected.is_set(),
             "stores": db.stores,
@@ -543,10 +564,15 @@ class App:
             res["existing"] = [eid for eid, new in r if not new]
         elif op == "add_item":
             eid, new = db.add_item(int(b.get("list_id") or db.shop_list_id()), b["name"], b.get("qty"), name,
-                                   b.get("source", "app"))
+                                   b.get("source", "app"), store=b.get("store"))
             res["added"] = [eid] if new else []
         elif op == "check":
-            db.check(int(b["id"]), name, b.get("store"), self.person_in_zone(p))
+            here = self.stores_at(self.ha.states.get(p["entity_id"])) if p else []
+            ts = float(b["ts"]) if b.get("ts") else None       # offline abgehakt und nachgereicht
+            if ts and not time.time() - 86400 < ts <= time.time():
+                ts = None
+            learn = self.person_in_zone(p) or bool(ts and b.get("in_zone"))
+            res["dropped"] = db.check(int(b["id"]), name, b.get("store"), learn, here, ts) == "dropped"
         elif op == "uncheck":
             db.uncheck(int(b["id"]))
         elif op == "update_entry":
@@ -585,6 +611,8 @@ class App:
                     st = db.one("SELECT * FROM stores WHERE id=?", (st["id"],))
                 if not await self.auto_logo(st, logos._norm_url(web_in) if web_in else None):
                     return web.json_response({"ok": False, "error": "Kein Logo gefunden – Webseite eintragen oder eigenes Bild wählen"})
+        elif op == "delete_alias":
+            db.delete_alias(b["name"])
         elif op == "dismiss_merge":
             db.dismiss_merge(b["key"])
         elif op == "merge_item":

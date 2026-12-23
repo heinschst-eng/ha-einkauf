@@ -8,6 +8,8 @@ import aiohttp
 UA = ("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) "
       "Chrome/131.0 Mobile Safari/537.36")
 LD_RE = re.compile(r'<script[^>]+type=["\']application/ld\+json["\'][^>]*>(.*?)</script>', re.I | re.S)
+OG_IMAGE = re.compile(r'<meta[^>]+(?:property|name)=["\'](?:og|twitter):image(?::url)?["\'][^>]*content=["\']([^"\']+)'
+                      r'|<meta[^>]+content=["\']([^"\']+)["\'][^>]*(?:property|name)=["\'](?:og|twitter):image', re.I)
 OG_TITLE = re.compile(r'<meta[^>]+property=["\']og:title["\'][^>]+content=["\']([^"\']+)', re.I)
 
 
@@ -34,8 +36,15 @@ def _image(v):
     if isinstance(v, list):
         v = v[0] if v else None
     if isinstance(v, dict):
-        v = v.get("url")
+        v = v.get("url") or v.get("contentUrl") or v.get("thumbnailUrl")
+        return _image(v) if isinstance(v, (list, dict)) else v
     return v if isinstance(v, str) else None
+
+
+def _og_image(page):
+    m = OG_IMAGE.search(page)
+    u = htmlmod.unescape(m.group(1) or m.group(2)) if m else None
+    return u if u and u.startswith("http") else None
 
 
 def _servings(v):
@@ -58,7 +67,7 @@ def parse_recipe(page, url=None):
             return {
                 "title": _text(node.get("name") or ""),
                 "ingredients": ings,
-                "image": _image(node.get("image")),
+                "image": _image(node.get("image")) or _og_image(page),
                 "servings": _servings(node.get("recipeYield")),
                 "url": node.get("url") if isinstance(node.get("url"), str) and node.get("url").startswith("http") else url,
             }

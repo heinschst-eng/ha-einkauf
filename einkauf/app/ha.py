@@ -137,7 +137,7 @@ class HA:
 
     async def service(self, domain, service, data=None, target=None, response=False):
         if not self.enabled or not self.connected.is_set():
-            log.info("[Test] Dienst %s.%s %s", domain, service, data)
+            log.debug("Nicht verbunden, uebersprungen: %s.%s %s", domain, service, data)
             return None
         p = {"type": "call_service", "domain": domain, "service": service, "service_data": data or {}}
         if target:

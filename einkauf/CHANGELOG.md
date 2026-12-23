@@ -1,3 +1,14 @@
+## 0.14.0
+- Funkloch im Markt: Abhaken wird auf dem Handy gemerkt und nachgetragen, sobald wieder Netz da ist
+- Zurücktaste/Fenster: App schließt sich nicht mehr, wenn direkt nach einem Fenster das nächste aufgeht
+- Umbenannte und zusammengelegte Artikel behalten ihre alten Namen als Zweitnamen (Rezepte, Alexa, Eintippen)
+- „1,5 l Milch“ und Artikel mit Komma im Namen werden nicht mehr zerteilt; „zwei Milch“ wird verstanden
+- Rezepte: Stückzahlen bei Gramm-Packungen (6 Kartoffeln) ergeben 1 Packung; Dosen- und passierte Tomaten sind keine frischen; abgewählte Zutaten werden je Rezept gemerkt; Bilder von Chefkoch
+- Woche: „Eingekauft“ statt „Auf die Liste …“, wenn die Zutaten schon gekauft sind
+- Verlauf: nur noch der Kreis setzt Artikel wieder auf die Liste, Menge bleibt; Vertipper zählen nicht als Kauf
+- Am Markt: passender Reiter öffnet sich; Kauf und Laufweg zählen für den richtigen Markt; Erinnerung beim Verlassen nur für diesen Markt; Hinweis an die anderen höchstens alle 45 min
+- Mehr: Artikelliste vollständig (war auf 80 begrenzt)
+
 ## 0.13.2
 - Fenster (z. B. „Neu: …“) werden nicht mehr von der Tastatur verdeckt: Tastatur schließt beim Öffnen, beim Tippen rutscht das Fenster nach oben
 

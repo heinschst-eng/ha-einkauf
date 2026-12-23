@@ -55,13 +55,23 @@ QTY_RE_PRE = re.compile(rf"^\s*(\d+(?:[.,]\d+)?\s*{QTY_UNITS}?)\s+(.+)$", re.I)
 QTY_RE_POST = re.compile(rf"^\s*(.+?)\s+(\d+(?:[.,]\d+)?\s*{QTY_UNITS}?)\s*$", re.I)
 
 
+# Komma trennt Artikel, ausser in Zahlen ('1,5 l Milch')
+SPLIT_RE = re.compile(r"[;\n]+|,(?!\d)|(?<!\d),")
+NUM_WORDS = {"ein": 1, "eine": 1, "einen": 1, "zwei": 2, "drei": 3, "vier": 4, "fünf": 5, "sechs": 6, "sieben": 7,
+             "acht": 8, "neun": 9, "zehn": 10, "zwölf": 12}
+NUM_WORD_RE = re.compile(r"^(" + "|".join(sorted(NUM_WORDS, key=len, reverse=True)) + r")\s+(.+)$", re.I)
+
+
 def parse_text(text: str):
     """'2 Milch, Brot, 500g Hack' -> [(name, qty), ...]"""
     out = []
-    for part in re.split(r"[,;\n]+", text):
+    for part in SPLIT_RE.split(text):
         part = part.strip()
         if not part:
             continue
+        w = NUM_WORD_RE.match(part)            # Sprachassistent: 'zwei Milch'
+        if w:
+            part = f"{NUM_WORDS[w.group(1).lower()]} {w.group(2)}"
         qty = None
         m = QTY_RE_PRE.match(part)
         if m:
@@ -71,16 +81,34 @@ def parse_text(text: str):
             if m and not m.group(1).isdigit():
                 part, qty = m.group(1), m.group(2)
         qty = re.sub(r"\s+", " ", qty).strip() if qty else None
-        if qty and re.fullmatch(r"1\s*x?", qty, re.I):
+        if qty:
+            qty = re.sub(r"^(\d+)\s*x$", r"\1", qty, flags=re.I)
+        if qty == "1":
             qty = None
         name = part.strip(" -.")
         if name:
             name = name[0].upper() + name[1:]
+            if re.fullmatch(r"tomaten?", name, re.I) and re.search(r"\bdosen?\b", qty or "", re.I):
+                name = "Dosen Tomaten"
             out.append((name, qty))
     return out
 
 
-ING_UNITS = (r"(?:g|gr|kg|mg|ml|cl|dl|l|liter|el|tl|msp\.?|prise(?:/n|n)?|pck\.?|päckchen|packung(?:/en|en)?|"
+def canned_tomatoes(text):
+    """'Tomaten, passierte' / 'Dose gehackte Tomaten' sind keine frischen Tomaten."""
+    t = text.lower()
+    if "tomate" not in t or "mark" in t:
+        return "Passierte Tomaten" if re.search(r"\bpassata\b", t) else None
+    if "passiert" in t or "passata" in t:
+        return "Passierte Tomaten"
+    if re.search(r"\bdosen?\b|dose/n|gehackt|stückig|geschält|pizzatomaten", t):
+        return "Dosen Tomaten"
+    if "getrocknet" in t:
+        return "Getrocknete Tomaten"
+    return None
+
+
+ING_UNITS = (r"(?:g|gr|kg|mg|ml|cl|dl|l|liter|el|tl|msp\.?|prise(?:/n|n)?|pck\.?|päckchen|packung(?:/en|en)?|paket(?:/e|e)?|"
              r"dose(?:/n|n)?|becher|glas|gläser|bund|bd\.?|zehe(?:/n|n)?|stange(?:/n|n)?|stück|stk\.?|"
              r"scheibe(?:/n|n)?|tasse(?:/n|n)?|würfel|beutel|flasche(?:/n|n)?|zweig(?:/e|e)?|blatt|blätter|"
              r"handvoll|kopf|köpfe|knolle(?:/n|n)?|tl\.|el\.|tüte(?:/n|n)?|netz|schale(?:/n|n)?|rolle(?:/n|n)?|"
@@ -93,6 +121,14 @@ STAPLES = {"salz", "pfeffer", "salz und pfeffer", "wasser", "öl", "olivenöl", 
 
 def parse_ingredient(line: str):
     """'500 g Hackfleisch, gemischtes' -> ('Hackfleisch', '500 g'); 'n. B. Salz' -> ('Salz', None)"""
+    line = re.sub(r"^(\s*[\d.,/½¼¾⅓⅔ -]+[A-Za-zÄÖÜäöüß]+)\((n|e)\)", r"\1/\2", line or "")     # 'Prise(n)' -> 'Prise/n'
+    if (line or "").strip().endswith(":"):       # Zwischenueberschrift 'Für den Teig:'
+        return None, None
+    m = re.match(r"^\s*(?:saft|abrieb|schale)\s+(?:von\s+)?(\d+|einer?|der)\s+(?:bio-?)?(zitrone|limette|orange)", line, re.I)
+    if m:
+        return m.group(2).capitalize() + "n", m.group(1) if m.group(1).isdigit() else "1"
+    line = re.sub(r"^(\s*\d+\s+)(?:kl\.|gr\.|kleine?[rsn]?|gro(?:ß|ss)e?[rsn]?)\s+"
+                  r"(?=(?:dose|glas|gläser|bund|packung|pck|becher|kopf|stück|flasche|stange))", r"\1", line, flags=re.I)
     line = re.sub(r"^\s*(n\.\s*b\.|nach belieben|etwas|evtl\.|eventuell|wenig|einige|ein paar)\s+", "", line.strip(), flags=re.I)
     qty = None
     m = ING_RE.match(line)
@@ -101,8 +137,11 @@ def parse_ingredient(line: str):
         qty = re.sub(r"\s+", " ", qty).strip()
         one = re.match(r"^(ca\.\s*)?(1|½|¼|¾|⅓|⅔)\b(?!\s*[-–/])", qty) is not None
         qty = qty.replace("/n", "" if one else "n").replace("/e", "" if one else "e")
+    canned = canned_tomatoes(f"{qty or ''} {line}")
+    if canned:
+        return canned, qty
     name = re.split(r"[,(]", line, maxsplit=1)[0].strip(" -.;")
-    name = re.sub(r"^((mittel)?gro(ß|ss)e[nrs]?|kleine[nrs]?|frische[nrs]?|reife[nrs]?|getrocknete[nrs]?|"
+    name = re.sub(r"^((mittel|m\.\s*-?\s*)?gro(ß|ss)e[nrs]?|mittlere[nrs]?|kl\.|gr\.|kleine[nrs]?|frische[nrs]?|reife[nrs]?|getrocknete[nrs]?|"
                   r"tiefgekühlte[nrs]?|gehackte[nrs]?|geriebene[nrs]?|gemischte[nrs]?)\s+", "", name, flags=re.I)
     name = re.sub(r"\s+", " ", name)
     if not name:
@@ -131,8 +170,8 @@ def split_line(line: str):
 
 
 def is_staple(line: str):
-    name, _ = parse_ingredient(line)
-    return bool(name) and name.lower() in STAPLES
+    name, qty = parse_ingredient(line)
+    return bool(name) and (name.lower() in STAPLES or bool(re.search(r"\b(prisen?|msp)\b", qty or "", re.I)))
 
 
 # Grundsortiment mit typischen Packungsgroessen (Discounter). Gemuese, das in Rezepten meist
@@ -169,6 +208,8 @@ SYNONYMS = [
     {"hackfleisch", "hack", "gemischtes hack"}, {"kartoffel", "erdapfel"}, {"brötchen", "semmel", "weckle"},
     {"pfannkuchen", "eierkuchen"}, {"aubergine", "melanzani"}, {"tomatenmark", "tomatenpüree"},
     {"dosen tomaten", "gehackte tomaten", "stückige tomaten", "tomaten aus der dose"},
+    {"ketchup", "tomatenketchup"}, {"küchenrolle", "zewa", "zewa tücher", "zewa tuch"},
+    {"mozarella, gerieben", "mozzarella, gerieben", "mozzarella reibekäse", "geriebener mozzarella"},
     {"öl", "rapsöl", "sonnenblumenöl", "speiseöl"}, {"reibekäse", "geriebener käse"},
 ]
 
@@ -181,10 +222,21 @@ def _base_form(n):
     return n
 
 
+IRREGULAR = [("ei", "eier"), ("apfel", "äpfel"), ("nuss", "nüsse"), ("blatt", "blätter"), ("saft", "säfte")]
+NO_PLURAL = {"kohl", "kohle", "reis", "reise", "senf", "mais"}      # sonst Kohl = Kohle
+
+
 def name_variants(name):
     """Einzahl/Mehrzahl-Varianten: 'Zwiebeln' -> 'Zwiebel', 'Ei' -> 'Eier' usw."""
     n = name.strip()
     low = n.lower()
+    for one, many in IRREGULAR:
+        for a, b in ((one, many), (many, one)):
+            if low == a or (len(a) > 3 and low.endswith(a)):
+                v = low[:len(low) - len(a)] + b
+                return [v[:1].upper() + v[1:]]
+    if len(n) < 4 or low in NO_PLURAL:
+        return []
     out = []
     for suf in ("en", "n", "e", "s", "er"):
         if low.endswith(suf) and len(n) - len(suf) >= 3:
@@ -227,6 +279,12 @@ class Store:
             self.db.execute("UPDATE stores SET logo_tried=NULL, logo_ver=NULL, logo_type=NULL WHERE logo_type LIKE '%icon%'")
             self.db.execute("UPDATE stores SET logo_tried=NULL WHERE logo_ver IS NULL")
             self.db.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('logos_v2','1')")
+        # Zweitnamen: nach Umbenennen/Zusammenlegen finden Rezepte, Alexa und Eintippen weiter den richtigen Artikel
+        self.db.execute("""CREATE TABLE IF NOT EXISTS aliases(
+            name TEXT PRIMARY KEY COLLATE NOCASE, item_id INTEGER NOT NULL)""")
+        if "skip" not in {r[1] for r in self.db.execute("PRAGMA table_info(dishes)").fetchall()}:
+            self.db.execute("ALTER TABLE dishes ADD COLUMN skip TEXT")
+            self._backfill_skip = True
         icols = {r[1] for r in self.db.execute("PRAGMA table_info(items)").fetchall()}
         if "pack_amount" not in icols:
             self.db.execute("ALTER TABLE items ADD COLUMN pack_amount REAL")
@@ -255,7 +313,15 @@ class Store:
         if not self.db.execute("SELECT 1 FROM lists WHERE kind='shop'").fetchone():
             self.db.execute("INSERT INTO lists(name,kind,icon,created,sort) VALUES('Einkauf','shop','mdi:cart',?,0)", (time.time(),))
         self.db.commit()
+        if getattr(self, "_backfill_skip", False):
+            for m in self.q("""SELECT m.dish_id, m.lines, d.ingredients FROM meals m JOIN dishes d ON d.id=m.dish_id
+                               WHERE m.lines IS NOT NULL ORDER BY m.id"""):
+                self._remember_skip(m["dish_id"], json.loads(m["ingredients"] or "[]"), json.loads(m["lines"]))
         self.seed_base_items()
+        if not self.one("SELECT 1 FROM settings WHERE key='recat_v2'"):   # 'Sonstiges' mit besserer Zuordnung neu raten
+            for it in self.q("SELECT id, name FROM items WHERE category='sonstiges'"):
+                self.x("UPDATE items SET category=? WHERE id=?", (guess_category(it["name"]), it["id"]))
+            self.set_setting("recat_v2", 1)
 
     # ------------------------------------------------------------ Maerkte
     @property
@@ -338,19 +404,35 @@ class Store:
         name = (name or "").strip()
         if not name:
             return None
-        it = self.one("SELECT * FROM items WHERE name=? COLLATE NOCASE", (name,))
-        if it:
-            return it
-        for v in name_variants(name):
-            it = self.one("SELECT * FROM items WHERE name=? COLLATE NOCASE", (v,))
+        for n in [name, *name_variants(name)]:
+            it = self.one("SELECT * FROM items WHERE name=? COLLATE NOCASE", (n,)) or \
+                self.one("SELECT i.* FROM aliases a JOIN items i ON i.id=a.item_id WHERE a.name=?", (n,))
             if it:
                 return it
         return None
 
+    # ---- Zweitnamen
+    def add_alias(self, name, item_id):
+        name = (name or "").strip()
+        if len(name) < 2 or self.one("SELECT 1 FROM items WHERE name=? COLLATE NOCASE", (name,)):
+            return
+        self.x("INSERT OR REPLACE INTO aliases(name,item_id) VALUES(?,?)", (name, item_id))
+
+    def delete_alias(self, name):
+        self.x("DELETE FROM aliases WHERE name=?", (name,))
+
+    def ingredient(self, line):
+        """Rezeptzeile -> (Artikelname, Menge). Kennt Artikel mit Komma im Namen und Zweitnamen."""
+        name, qty = parse_ingredient(line)
+        full = split_line(line)[1].strip()
+        it = self.one("SELECT * FROM items WHERE name=? COLLATE NOCASE", (full,)) if "," in full else None
+        it = it or self.find_item(name)
+        return (it["name"] if it else name), qty
+
     def ensure_items(self, lines):
         """Zutaten eines Rezepts als Artikel anlegen, falls es sie noch nicht gibt."""
         for line in lines or []:
-            n, _ = parse_ingredient(line)
+            n, _ = self.ingredient(line)
             if n and len(n) >= 3 and not re.fullmatch(r"(el|tl|msp|prise\w*)", n, re.I):
                 self.get_or_create_item(n)
 
@@ -384,6 +466,12 @@ class Store:
                 continue
             for other in by_form.get(_base_form(words[-1]), []):
                 add(other, it)
+        longer = [it for it in items if len(it["name"]) >= 7]
+        for i, x in enumerate(longer):        # Tippfehler: 'Mozarella' ~ 'Mozzarella'
+            for y in longer[i + 1:]:
+                a, b = x["name"].lower(), y["name"].lower()
+                if a[0] == b[0] and abs(len(a) - len(b)) <= 2 and difflib.SequenceMatcher(None, a, b).ratio() >= 0.92:
+                    add(x, y)
         return out[:10]
 
     def dismiss_merge(self, key):
@@ -434,8 +522,15 @@ class Store:
             other = self.one("SELECT id, name FROM items WHERE name=? COLLATE NOCASE AND id<>?", (sets["name"], item_id))
             if other:
                 raise NameTaken(other["name"], other["id"])
+            old = self.one("SELECT name FROM items WHERE id=?", (item_id,))
+            self.delete_alias(sets["name"])
+            renamed = old["name"] if old and old["name"].lower() != sets["name"].lower() else None
+        else:
+            renamed = None
         cols = ",".join(f"{k}=?" for k in sets)
         self.x(f"UPDATE items SET {cols} WHERE id=?", (*sets.values(), item_id))
+        if renamed:
+            self.add_alias(renamed, item_id)
 
     def merge_items(self, src_id, dst_id):
         """Artikel src in dst aufgehen lassen: Eintraege, Kaeufe, Codes wandern mit, src verschwindet."""
@@ -470,10 +565,11 @@ class Store:
             self.x("DELETE FROM entries WHERE id=?", (e["id"],))
             self._recalc(t["id"])
         self.x("UPDATE entries SET item_id=? WHERE item_id=?", (dst_id, src_id))
-        for t in ("purchases", "barcodes", "tags"):
+        for t in ("purchases", "barcodes", "tags", "aliases"):
             self.x(f"UPDATE {t} SET item_id=? WHERE item_id=?", (dst_id, src_id))
         self.x("DELETE FROM snoozes WHERE item_id=?", (src_id,))
         self.x("DELETE FROM items WHERE id=?", (src_id,))
+        self.add_alias(src["name"], dst_id)
         dst = self.one("SELECT * FROM items WHERE id=?", (dst_id,))
         if dst["pack_amount"] is not None:   # offene Eintraege auf feste Einheit bringen
             self.set_pack(dst_id, *self._pack_args(dst))
@@ -485,7 +581,7 @@ class Store:
         return f["pack_amount_ui"], f["pack_unit_ui"]
 
     def delete_item(self, item_id):
-        for t in ("entries", "purchases", "snoozes", "tags", "barcodes"):
+        for t in ("entries", "purchases", "snoozes", "tags", "barcodes", "aliases"):
             self.x(f"DELETE FROM {t} WHERE item_id=?", (item_id,))
         self.x("DELETE FROM items WHERE id=?", (item_id,))
 
@@ -505,7 +601,10 @@ class Store:
         """Fuegt einen oder mehrere Artikel hinzu. 'Zahnpasta @dm' ordnet den Markt zu.
         Gibt [(entry_id, neu?)] zurueck."""
         res = []
+        for it in self.q("SELECT name FROM items WHERE name LIKE '%,%'"):   # 'Rote Bete, geschält' nicht zerteilen
+            text = re.sub(re.escape(it["name"]), it["name"].replace(",", "\x01"), text, flags=re.I)
         for name, qty in parse_text(text):
+            name = name.replace("\x01", ",")
             st = store
             m = re.search(r"\s*@(\S+)\s*$", name)
             if m:
@@ -626,7 +725,7 @@ class Store:
         lower = {n.lower() for n in open_names}
         out = []
         for line in lines:
-            name, _ = parse_ingredient(line)
+            name, _ = self.ingredient(line)
             if not name or name.lower() in lower:
                 continue
             a = name.lower()
@@ -683,15 +782,21 @@ class Store:
             self.x("INSERT INTO entry_parts(entry_id,src,label,qty) VALUES(?,?,?,?)",
                    (e["id"], p["src"], p["label"], p["qty"]))
 
-    def check(self, entry_id, user, user_store, in_zone):
+    def check(self, entry_id, user, user_store, in_zone, here=None, ts=None):
         """Abhaken. user_store: Markt, in dem der Nutzer gerade einkauft (oder None)."""
         e = self.one("SELECT e.*, l.kind FROM entries e JOIN lists l ON l.id=e.list_id WHERE e.id=?", (entry_id,))
         if not e or e["done"]:
             return
-        now = time.time()
+        now = min(ts, time.time()) if ts else time.time()
+        if e["source"] == "readd" and now - e["added_at"] < 30:      # im Verlauf vertippt und gleich zurueck
+            self.delete_entry(entry_id)
+            return "dropped"
         pid = None
         if e["kind"] == "shop":
-            store = user_store or e["store"] or self.stores[0]
+            here = here or []
+            # ohne gewaehlten Reiter: Markt des Artikels, sonst der Markt, in dem die Person gerade steht
+            store = user_store or e["store"] or (here[0] if here and self.stores[0] not in here else self.stores[0])
+            in_zone = bool(in_zone and (not here or store in here))  # Laufweg nur im richtigen Markt lernen
             sess = self.one("SELECT * FROM sessions WHERE store=? AND user IS ? AND last>? ORDER BY last DESC LIMIT 1",
                             (store, user, now - SESSION_GAP))
             if sess:
@@ -731,7 +836,12 @@ class Store:
         if e["done"] and e["done_at"] and time.time() - e["done_at"] < FAST_UNDO:
             self.uncheck(entry_id)            # Fehlklick: Kauf zaehlt nicht fuer die Statistik
             return entry_id
-        eid, _ = self.add_item(e["list_id"], e["name"], e["qty"], user, "app", e["store"])
+        ex = self.one("SELECT id FROM entries WHERE list_id=? AND item_id=? AND done=0", (e["list_id"], e["item_id"]))
+        if ex:
+            return ex["id"]
+        fixed = self.one("SELECT pack_amount FROM items WHERE id=?", (e["item_id"],))["pack_amount"] is not None
+        eid, _ = self.add_item(e["list_id"], e["name"], str(e["packs"]) if fixed and e["packs"] else e["qty"],
+                               user, "readd", e["store"])
         return eid
 
     # ------------------------------------------------------------ lists
@@ -803,7 +913,7 @@ class Store:
     def frequent(self, limit=16):
         """Haeufig gekaufte Artikel (Stammartikel) fuer die Schnellauswahl."""
         return self.q("""
-          SELECT i.id item_id, i.name, i.category, i.pinned, COUNT(p.id) n
+          SELECT i.id item_id, i.name, i.category, i.pinned, COUNT(DISTINCT date(p.ts,'unixepoch','localtime')) n
           FROM items i LEFT JOIN purchases p ON p.item_id=i.id AND p.ts>?
           GROUP BY i.id HAVING n>0 OR i.pinned=1
           ORDER BY i.pinned DESC, n DESC, i.name LIMIT ?""", (time.time() - 120 * DAY, limit))
@@ -880,6 +990,8 @@ class Store:
     def week(self, days):
         keys = days + [self.extra_key(days)]
         on = self._on_list_meals()
+        bought = {r["src"] for r in self.q("""SELECT DISTINCT p.src FROM entry_parts p JOIN entries e ON e.id=p.entry_id
+                                              WHERE e.done=1 AND p.src LIKE 'meal:%'""")}
         rows = self.q(f"""SELECT m.*, d.name dish, d.short, d.ingredients, d.url, d.image, d.servings
                           FROM meals m LEFT JOIN dishes d ON d.id=m.dish_id
                           WHERE m.day IN ({','.join('?' * len(keys))}) ORDER BY m.pos, m.id""", keys)
@@ -894,7 +1006,8 @@ class Store:
                               "ingredients": json.loads(r["ingredients"]) if r["ingredients"] else [],
                               "lines": json.loads(r["lines"]) if r["lines"] else None,
                               "url": r["url"], "image": r["image"], "servings": r["servings"],
-                              "on_list": f"meal:{r['id']}" in on})
+                              "on_list": f"meal:{r['id']}" in on,
+                              "bought": f"meal:{r['id']}" in bought and f"meal:{r['id']}" not in on})
             out.append({"day": k, "extra": k.endswith("#extra"), "meals": meals})
         return out
 
@@ -915,6 +1028,11 @@ class Store:
                      (title, short_name(title), ing_json, time.time(), url, image, servings))
         return self.one("SELECT * FROM dishes WHERE id=?", (did,)), ingredients
 
+    def _remember_skip(self, dish_id, ingredients, lines):
+        """Abgewaehlte Zutaten (haben wir da) je Rezept merken – Vorauswahl beim naechsten Mal."""
+        self.x("UPDATE dishes SET skip=? WHERE id=?",
+               (json.dumps([i for i in ingredients if i not in lines], ensure_ascii=False), dish_id))
+
     def _add_meal_lines(self, meal_id, dish, lines, user, merge=None, result=None):
         result = result if result is not None else {"added": [], "summed": [], "removed": []}
         lid = self.shop_list_id()
@@ -922,13 +1040,14 @@ class Store:
         label = dish["short"] or short_name(dish["name"])
         grouped = {}                       # gleicher Artikel mehrfach im Rezept -> ein Anteil
         for line in lines:
-            name, qty = parse_ingredient(line)
+            name, qty = self.ingredient(line)
             if not name:
                 continue
-            name = merge.get(line) or name
-            known = self.find_item(name)
-            if known:
-                name = known["name"]
+            if merge.get(line):                # zusammengelegt: fuer naechstes Mal merken
+                target = self.find_item(merge[line])
+                if target:
+                    self.add_alias(name, target["id"])
+                name = merge[line]
             g = grouped.setdefault(name.lower(), {"name": name, "qty": []})
             if qty:
                 g["qty"].append(qty)
@@ -962,6 +1081,8 @@ class Store:
         result["id"] = mid
         if add_to_list:
             self._add_meal_lines(mid, dish, add_lines if add_lines is not None else ingredients, user, merge, result)
+            if add_lines is not None:
+                self._remember_skip(dish["id"], ingredients, add_lines)
             again = set(result["removed"]) & set(result["added"])
             result["removed"] = [r for r in result["removed"] if r not in again]
             result["added"] = [r for r in result["added"] if r not in again]
@@ -1021,7 +1142,8 @@ class Store:
     def dishes(self):
         return [{"name": d["name"], "short": d["short"] or short_name(d["name"]),
                  "ingredients": json.loads(d["ingredients"] or "[]"), "used": d["used"],
-                 "last_used": d["last_used"], "url": d["url"], "image": d["image"], "servings": d["servings"]}
+                 "last_used": d["last_used"], "url": d["url"], "image": d["image"], "servings": d["servings"],
+                 "skip": json.loads(d["skip"]) if d["skip"] else None}
                 for d in self.q("SELECT * FROM dishes ORDER BY used DESC, last_used DESC LIMIT 300")]
 
     # ------------------------------------------------------------ tags
@@ -1149,7 +1271,10 @@ class Store:
         return len(rows), per
 
     def catalog(self):
-        return [{"id": i["id"], "name": i["name"], "category": i["category"], "default_store": i["default_store"],
+        al = {}
+        for a in self.q("SELECT name, item_id FROM aliases"):
+            al.setdefault(a["item_id"], []).append(a["name"])
+        return [{"aliases": al.get(i["id"], []), "id": i["id"], "name": i["name"], "category": i["category"], "default_store": i["default_store"],
                  "interval_days": i["interval_days"], "pinned": i["pinned"],
                  "pack": qtymod.pack_label(i["pack_amount"], i["pack_unit"]) if i["pack_amount"] is not None else None}
                 for i in self.q("SELECT * FROM items ORDER BY name COLLATE NOCASE")]
@@ -1164,6 +1289,7 @@ class Store:
         it.update(self.pack_form(it))
         it["barcodes"] = self.q("SELECT code, product, brand, qty FROM barcodes WHERE item_id=? ORDER BY scans DESC",
                                 (item_id,))
+        it["aliases"] = [a["name"] for a in self.q("SELECT name FROM aliases WHERE item_id=? ORDER BY name", (item_id,))]
         it["tags"] = self.q("SELECT tag_id FROM tags WHERE item_id=? ORDER BY created", (item_id,))
         return it
 
