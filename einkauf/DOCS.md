@@ -23,6 +23,10 @@ event_data:
   item: Klopapier
 ```
 
+## Rezepte aus My Recipe Box
+
+In My Recipe Box unter „Sync“ > „Manual backup“ eine Sicherung erstellen und auf dem Handy speichern (.rtk). Dann hier: Mehr > Rezepte > „Aus My Recipe Box importieren“ und die Datei auswählen. Artikel werden erst angelegt, wenn ein Rezept eingeplant wird.
+
 ## Barcodes
 
 Artikel einpflegen: Mehr > Artikel > „Artikel einscannen“. Die Packungen nacheinander scannen; nichts davon kommt auf die Liste.

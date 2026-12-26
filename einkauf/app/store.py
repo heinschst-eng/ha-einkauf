@@ -169,6 +169,14 @@ def short_name(title: str) -> str:
     return t or (title or "").strip()
 
 
+def fix_fraction(line):
+    """'1 1/2 TL Salz' / '1½ TL Salz' -> '1,5 TL Salz'"""
+    def f(m):
+        part = qtymod.FRAC.get(m.group(2)) or (int(m.group(3)) / max(1, int(m.group(4))))
+        return f"{int(m.group(1)) + part:.2f}".rstrip("0").rstrip(".").replace(".", ",")
+    return re.sub(r"^(\d+)\s*(?:([½¼¾⅓⅔])|(?<=\s)(\d)/(\d))(?=\s)", f, line)
+
+
 def split_line(line: str):
     """'500 g Hackfleisch, gemischtes' -> ('500 g', 'Hackfleisch, gemischtes')"""
     m = ING_RE.match(line or "")
@@ -320,6 +328,8 @@ class Store:
                 self.db.execute("UPDATE entry_parts SET src=? WHERE src=?", (f"meal:{cur.lastrowid}", "meal:" + r["day"]))
             self.db.execute("DROP TABLE meals")
             self.db.execute("ALTER TABLE meals_new RENAME TO meals")
+        if "steps" not in {r[1] for r in self.db.execute("PRAGMA table_info(dishes)").fetchall()}:
+            self.db.execute("ALTER TABLE dishes ADD COLUMN steps TEXT")          # Zubereitung (importierte Rezepte)
         for t in ("dishes", "meals"):          # geplante Portionen
             if "portions" not in {r[1] for r in self.db.execute(f"PRAGMA table_info({t})").fetchall()}:
                 self.db.execute(f"ALTER TABLE {t} ADD COLUMN portions INTEGER")
@@ -1184,16 +1194,27 @@ class Store:
         pos = self.one("SELECT COALESCE(MAX(pos),-1)+1 n FROM meals WHERE day=?", (to_day,))["n"]
         self.x("UPDATE meals SET day=?, pos=? WHERE id=?", (to_day, pos, meal_id))
 
+    def import_dish(self, title, ingredients, url=None, servings=None, steps=None):
+        """Rezept aus einer Sicherung uebernehmen. Artikel entstehen erst beim Einplanen, sonst waere der
+        Artikelstamm danach voll mit selten gebrauchten Zutaten. None, wenn es den Namen schon gibt."""
+        title = re.sub(r"\s+", " ", title or "").strip()[:200]
+        if not title or self.one("SELECT 1 FROM dishes WHERE name=? COLLATE NOCASE", (title,)):
+            return None
+        lines = [fix_fraction(str(i).strip())[:300] for i in ingredients or [] if str(i).strip()][:200]
+        return self.x("INSERT INTO dishes(name,short,ingredients,used,url,servings,steps) VALUES(?,?,?,0,?,?,?)",
+                      (title, short_name(title), json.dumps(lines, ensure_ascii=False),
+                       url if re.match(r"https?://", url or "") else None, servings, (steps or "").strip()[:20000] or None))
+
     def dish_detail(self, name):
         d = self.one("SELECT * FROM dishes WHERE name=? COLLATE NOCASE", (name,))
         if not d:
             return None
         lines = json.loads(d["ingredients"] or "[]")
         return {"id": d["id"], "name": d["name"], "short": d["short"] or short_name(d["name"]), "url": d["url"],
-                "image": d["image"], "servings": d["servings"],
+                "image": d["image"], "servings": d["servings"], "steps": d["steps"],
                 "rows": [{"qty": q, "text": t} for q, t in (split_line(l) for l in lines)]}
 
-    def update_dish(self, dish_id, name, short, ingredients, url=None, user=None, servings=None):
+    def update_dish(self, dish_id, name, short, ingredients, url=None, user=None, servings=None, steps=None):
         d = self.one("SELECT * FROM dishes WHERE id=?", (dish_id,))
         if not d:
             raise ValueError("Rezept nicht gefunden")
@@ -1206,6 +1227,8 @@ class Store:
         self.x("UPDATE dishes SET name=?, short=?, ingredients=?, url=? WHERE id=?",
                (name, (short or "").strip() or short_name(name), json.dumps(new_all, ensure_ascii=False),
                 (url or "").strip() or None, dish_id))
+        if steps is not None:
+            self.x("UPDATE dishes SET steps=? WHERE id=?", (steps.strip() or None, dish_id))
         if servings:
             self.x("UPDATE dishes SET servings=? WHERE id=?", (max(1, min(99, int(servings))), dish_id))
         self.x("UPDATE meals SET title=? WHERE dish_id=?", (name, dish_id))
@@ -1231,7 +1254,7 @@ class Store:
                  "ingredients": json.loads(d["ingredients"] or "[]"), "used": d["used"],
                  "last_used": d["last_used"], "url": d["url"], "image": d["image"], "servings": d["servings"], "portions": d["portions"],
                  "skip": json.loads(d["skip"]) if d["skip"] else None}
-                for d in self.q("SELECT * FROM dishes ORDER BY used DESC, last_used DESC LIMIT 300")]
+                for d in self.q("SELECT * FROM dishes ORDER BY used DESC, last_used DESC LIMIT 3000")]
 
     # ------------------------------------------------------------ tags
     def tags(self):

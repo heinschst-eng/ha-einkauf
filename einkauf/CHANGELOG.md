@@ -1,3 +1,8 @@
+## 0.18.0
+- Mehr > Rezepte: Import aus My Recipe Box (Sicherung als .rtk) mit Vorschau, Bildern, Portionen und Zubereitung; schon vorhandene Rezepte werden übersprungen
+- Rezept bearbeiten zeigt die Zubereitung, wenn eine hinterlegt ist
+- Zwischenüberschriften wie „Für den Teig:“ sind beim Einplanen nicht mehr angehakt
+
 ## 0.17.0
 - Stammartikel ergeben sich von selbst aus Häufigkeit und Rhythmus: gerade Gekauftes fehlt, bald Fälliges steht vorn, lange nicht Gekauftes verschwindet; nur für ein Rezept Gekauftes zählt wenig
 - Häkchen „Stammartikel“ entfällt; „Artikel einscannen“ pflegt nur noch Barcodes ein

@@ -854,6 +854,7 @@ async function learnNfcFor(item, btn) {
 // ---------- Woche
 const STAPLES = ["salz", "pfeffer", "salz und pfeffer", "wasser", "öl", "olivenöl", "rapsöl", "sonnenblumenöl", "zucker", "pflanzenöl", "speiseöl"];
 const looksStaple = (line) => {
+  if (/:\s*$/.test(line)) return true;          // Zwischenueberschrift 'Für den Teig:'
   if (/^\s*\d+\s*(prise|msp)/i.test(line)) return true;
   const n = line.toLowerCase().replace(/^(n\.\s*b\.|etwas|nach belieben)\s+/, "").replace(/^[\d.,½¼¾\s-]+(g|kg|ml|l|el|tl|prise\w*|msp\.?)?\s+/, "").split(/[,(]/)[0].trim();
   return STAPLES.includes(n);
@@ -885,7 +886,7 @@ function startEdit(key, data, extra = {}) {
 function dishSuggestions() {
   const inWeek = new Set(allMeals().map((m) => (m.dish || "").toLowerCase()));
   const now = Date.now() / 1000;
-  return S.dishes.filter((d) => !inWeek.has(d.name.toLowerCase()) && (!d.last_used || now - d.last_used > 10 * 86400))
+  return S.dishes.filter((d) => !inWeek.has(d.name.toLowerCase()) && d.used && (!d.last_used || now - d.last_used > 10 * 86400))
     .sort((a, b) => b.used - a.used || (a.last_used || 0) - (b.last_used || 0)).slice(0, 6);
 }
 
@@ -1069,7 +1070,7 @@ function renderDropdown(day, raw) {
   } else {
     const later = dishSuggestions();
     const inWeek = new Set(allMeals().map((m) => (m.dish || "").toLowerCase()));
-    const fav = S.dishes.filter((d) => !inWeek.has(d.name.toLowerCase()) && !later.includes(d)).sort((a, b) => b.used - a.used).slice(0, 4);
+    const fav = S.dishes.filter((d) => !inWeek.has(d.name.toLowerCase()) && !later.includes(d) && d.used).sort((a, b) => b.used - a.used).slice(0, 4);
     if (later.length) html += `<div class="dd-head">Länger nicht gegessen</div>` + later.map(dishRow).join("");
     if (fav.length) html += `<div class="dd-head">Oft gekocht</div>` + fav.map(dishRow).join("");
     html += `<div class="dd-hint">Gericht eintippen oder Rezept-Link einfügen (auch geteilt aus der Chefkoch-App)</div>`;
@@ -1211,6 +1212,7 @@ async function openDishSheet(meal, dishName) {
     <label>Zutaten</label>
     <div id="d-rows" class="ing-rows">${rowsHtml()}</div>
     <button class="btn-ghost small" id="d-addrow" style="margin-top:8px">+ Zutat</button>
+    ${dish.steps ? `<label>Zubereitung</label><textarea id="d-steps">${esc(dish.steps)}</textarea>` : ""}
     <div class="sheet-actions">${meal ? `<button class="btn-ghost danger" id="d-remove">Vom Tag entfernen</button>`
       : `<button class="btn-ghost danger" id="d-delete">Rezept löschen</button>`}<button class="btn" id="d-save">Speichern</button></div>`,
   (sh) => {
@@ -1229,7 +1231,8 @@ async function openDishSheet(meal, dishName) {
       collect(sh);
       const ingredients = rows.filter((r) => r.text).map((r) => (r.qty ? `${r.qty} ${r.text}` : r.text));
       const r = await api({ op: "update_dish", id: dish.id, name: $("#d-name", sh).value.trim(), short: $("#d-short", sh).value.trim(),
-        url: $("#d-url", sh).value.trim(), ingredients, servings: parseInt($("#d-serv", sh).value, 10) || null });
+        url: $("#d-url", sh).value.trim(), ingredients, servings: parseInt($("#d-serv", sh).value, 10) || null,
+        ...($("#d-steps", sh) ? { steps: $("#d-steps", sh).value } : {}) });
       if (r.ok === false) return toast(r.error);
       closeSheet();
       toast(r.synced ? "Rezept gespeichert – Einkaufsliste angepasst" : "Rezept gespeichert");
@@ -1523,7 +1526,7 @@ function renderDishesMore() {
   const q = norm($("#dish-search").value || "");
   const list = S.dishes.filter((d) => !q || norm(d.name).includes(q) || norm(d.short || "").includes(q))
     .sort((a, b) => (a.short || a.name).localeCompare(b.short || b.name, "de"));
-  $("#dish-list-more").innerHTML = list.length ? `<div class="entries">${list.slice(0, 80).map((d) => `<div class="entry" data-dishname="${esc(d.name)}">
+  $("#dish-list-more").innerHTML = list.length ? `<div class="entries">${list.slice(0, 1000).map((d) => `<div class="entry" data-dishname="${esc(d.name)}">
       ${d.image ? `<img class="thumb sm" style="margin-left:-2px" src="${esc(d.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="thumb sm ph">🍽</span>`}
       <div class="main"><div class="name">${esc(d.short || d.name)}</div>
       <div class="meta">${d.ingredients.length} ${d.ingredients.length === 1 ? "Zutat" : "Zutaten"}${d.used ? ` · ${d.used}× geplant` : ""}${d.url ? " · Rezept-Link" : ""}</div></div>

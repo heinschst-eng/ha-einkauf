@@ -29,7 +29,7 @@ log = logging.getLogger("einkauf")
 # Kennung der ausgelieferten Oberflaeche: aendert sie sich (Update), laedt die offene App neu
 import hashlib as _hl
 ASSET_VERSION = _hl.md5(b"".join((Path(__file__).parent / "static" / f).read_bytes()
-                                 for f in ("index.html", "app.js", "style.css"))).hexdigest()[:10]
+                                 for f in ("index.html", "app.js", "rtk.js", "style.css"))).hexdigest()[:10]
 
 BASE = Path(__file__).parent
 DATA = Path(os.environ.get("DATA_DIR", "/data"))
@@ -445,6 +445,37 @@ class App:
         if changed:
             await self.changed()
 
+    @staticmethod
+    def dish_image_path(dish_id):
+        return Path(DATA) / "recipes" / f"{int(dish_id)}.jpg"
+
+    async def dish_image(self, request):
+        sid = request.match_info["id"]
+        if not sid.isdigit() or not self.dish_image_path(sid).exists():
+            raise web.HTTPNotFound()
+        return web.Response(body=self.dish_image_path(sid).read_bytes(), content_type="image/jpeg",
+                            headers={"Cache-Control": "max-age=604800", "X-Content-Type-Options": "nosniff"})
+
+    def import_dishes(self, dishes):
+        added = 0
+        for d in dishes:
+            serv = d.get("servings")
+            did = self.db.import_dish(d.get("title"), d.get("ingredients"), d.get("url"),
+                                      serv if isinstance(serv, int) and 0 < serv < 100 else None, d.get("steps"))
+            if not did:
+                continue
+            added += 1
+            try:
+                img = base64.b64decode(d.get("image") or "")
+            except ValueError:
+                img = b""
+            if img[:3] == b"\xff\xd8\xff" and len(img) < 700_000:
+                p = self.dish_image_path(did)
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(img)
+                self.db.x("UPDATE dishes SET image=? WHERE id=?", (f"api/dish-image/{did}?v={int(time.time())}", did))
+        return added
+
     async def logo(self, request):
         sid = int(request.match_info["id"])
         st = self.db.one("SELECT logo_type FROM stores WHERE id=?", (sid,))
@@ -649,7 +680,7 @@ class App:
         elif op == "update_dish":
             try:
                 res.update(db.update_dish(int(b["id"]), b.get("name"), b.get("short"), b.get("ingredients") or [],
-                                          b.get("url"), name, b.get("servings")))
+                                          b.get("url"), name, b.get("servings"), b.get("steps")))
             except ValueError as e:
                 return web.json_response({"ok": False, "error": str(e)})
         elif op == "readd":
@@ -681,7 +712,12 @@ class App:
             except Exception as e:  # noqa: BLE001
                 return web.json_response({"ok": False, "error": str(e)})
         elif op == "delete_dish":
+            d = db.dish_detail(b["name"])
             db.delete_dish(b["name"])
+            if d:
+                self.dish_image_path(d["id"]).unlink(missing_ok=True)
+        elif op == "import_dishes":
+            res["added"] = self.import_dishes(b.get("dishes") or [])
         elif op == "move_meal":
             db.move_meal(int(b["meal_id"]), b["to"])
         elif op == "import_recipe":
@@ -824,12 +860,13 @@ class App:
         return await handler(request)
 
     def web_app(self):
-        app = web.Application(middlewares=[self.only_ingress])
+        app = web.Application(client_max_size=8 * 1024 ** 2, middlewares=[self.only_ingress])
         app.router.add_get("/", self.index)
         app.router.add_get("/api/state", self.state)
         app.router.add_post("/api/do", self.api)
         app.router.add_get("/ws", self.ws_handler)
         app.router.add_get("/api/logo/{id}", self.logo)
+        app.router.add_get("/api/dish-image/{id}", self.dish_image)
         app.router.add_static("/static", BASE / "static", append_version=False)
         app.on_startup.append(self.startup)
         return app
