@@ -6,10 +6,19 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const vibrate = (ms = 12) => { try { navigator.vibrate && navigator.vibrate(ms); } catch (e) {} };
 
+const ico = (n, c = "") => `<svg class="i ${c}" aria-hidden="true"><use href="#i-${n}"/></svg>`;
+// Abteilungen im Markt: Symbol und Farbton. Gleiche Helligkeit, damit keine Farbe schreit.
+const DEPT = { obst: ["carrot", 145], brot: ["croissant", 70], milch: ["milk", 235], fleisch: ["beef", 22], kuehl: ["refrigerator", 200],
+  tk: ["snowflake", 262], vorrat: ["wheat", 92], konserven: ["soup", 45], gewuerze: ["cooking-pot", 118], fruehstueck: ["coffee", 58, 0.07],
+  suesses: ["candy", 350], getraenke: ["cup-soda", 215], drogerie: ["bath", 318], haushalt: ["spray-can", 290], tier: ["paw-print", 128, 0.09] };
+const dept = (id) => DEPT[id] || ["package", 0, 0];
+const catTile = (id, c = "") => `<span class="tile ${c}" style="--c:${catColor(id)}">${ico(dept(id)[0])}</span>`;
+
 let S = null;                 // Zustand vom Server
 let view = "list";
 let storeTab = null;          // "Alle" oder Marktname
-let showDone = false;
+let histAll = false;           // Verlauf ganz zeigen
+let moreTab = "rezepte";
 // Sonntags wird geplant: dann gleich die naechste Woche zeigen
 const homeWeek = () => (new Date().getDay() === 0 ? 1 : 0);
 let weekOffset = homeWeek();
@@ -117,7 +126,7 @@ document.addEventListener("visibilitychange", () => {
 });
 
 // ---------------------------------------------------------------- Helpers
-const catColor = (id) => (S.categories.find((c) => c.id === id) || {}).color || "#999";
+const catColor = (id) => { const [, h, c] = dept(id); return `oklch(0.79 ${c ?? 0.125} ${h})`; };
 const catName = (id) => (S.categories.find((c) => c.id === id) || {}).name || "Sonstiges";
 const shopList = () => S.lists.find((l) => l.id === S.shop_list_id);
 const storeOf = (e) => (S.stores.includes(e.store) ? e.store : S.stores[0]);
@@ -138,7 +147,9 @@ function openSheet(html, onMount) {
   if (ae && ae !== document.body && !$("#sheet").contains(ae)) ae.blur();
   $("#sheet").classList.remove("kb");
   $("#toast").hidden = true;
-  $("#sheet").innerHTML = html;
+  $("#sheet").innerHTML = `<button class="grab" aria-label="Schließen"></button>` + html;
+  $("#sheet .grab").onclick = closeSheet;
+  $("#sheet").scrollTop = 0;
   $("#sheet").hidden = false;
   $("#sheet-backdrop").hidden = false;
   onMount && onMount($("#sheet"));
@@ -158,6 +169,7 @@ $("#sheet").addEventListener("focusout", () => setTimeout(() => {
 
 // Zuruecktaste (Android/HA-App): schliesst erst Fenster, Rueckfragen, aufgeklappte Zeilen, dann zurueck zur Liste.
 // Solange etwas offen ist, liegt genau ein eigener Eintrag im Verlauf.
+try { history.scrollRestoration = "manual"; } catch (e) {}      // Zurueck soll die Ansicht nicht verschieben
 let layered = false, popPending = false, backT = null;
 function anythingOpen() {
   return !$("#sheet").hidden || !!$(".dlg-wrap") || view !== "list" || openEntry !== null;
@@ -218,8 +230,10 @@ function fmtAgo(d) { return d <= 0 ? "heute" : d <= 1 ? "vor 1 Tag" : `vor ${Mat
 function fmtEvery(d) { return d <= 1 ? "jeden Tag" : `alle ${Math.round(d)} Tage`; }
 
 // ---------------------------------------------------------------- Render
+let holdUntil = 0, holdT = null;        // Haken-Bewegung zu Ende laufen lassen, bevor neu gezeichnet wird
 function render() {
   if (!S) return;
+  if (Date.now() < holdUntil) { clearTimeout(holdT); holdT = setTimeout(render, holdUntil - Date.now() + 5); return; }
   if (storeTab === null) storeTab = hereTab();
   renderStatus();
   renderPending();
@@ -305,7 +319,7 @@ function moveOrder(cur) {
 function entryDetails(e, list) {
   const rows = [];
   for (const p of e.products || []) {
-    rows.push(`<div class="prod">${p.image ? `<img src="${esc(p.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="prod-ph">▥</span>`}
+    rows.push(`<div class="prod">${p.image ? `<img src="${esc(p.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="prod-ph">${ico("package")}</span>`}
       <div><b>${esc(p.product)}</b><div class="muted">${esc([p.brand, p.qty].filter(Boolean).join(" · "))}</div></div></div>`);
   }
   rows.push(`<div class="inline-edit">
@@ -314,13 +328,13 @@ function entryDetails(e, list) {
            ${e.pack ? `<span class="pack-lbl">× ${esc(e.pack)}</span>` : ""}`
         : `<input type="text" data-iqty value="${esc(e.qty || "")}" placeholder="Menge" enterkeyhint="done" aria-label="Menge">`}
       <input type="text" data-inote value="${esc(e.note || "")}" placeholder="Notiz" enterkeyhint="done" aria-label="Notiz"></div>`);
-  if (e.added_by || e.added_at) rows.push(`<div class="det"><span class="ico">👤</span><span>Angelegt${e.added_by ? ` von <b>${esc(e.added_by)}</b>` : ""}${e.added_at ? `, ${esc(ago(e.added_at))}` : ""}</span></div>`);
+  if (e.added_by || e.added_at) rows.push(`<div class="det"><span class="ico">${ico("user")}</span><span>Angelegt${e.added_by ? ` von <b>${esc(e.added_by)}</b>` : ""}${e.added_at ? `, ${esc(ago(e.added_at))}` : ""}</span></div>`);
   (e.meals || []).forEach((m, i) => {
     const dish = (e.meal_dishes || [])[i];
-    rows.push(dish ? `<button class="det det-link" data-dish="${esc(dish)}"><span class="ico">🍽</span><b>${esc(m)}</b><span class="go">›</span></button>`
-      : `<div class="det"><span class="ico">🍽</span><b>${esc(m)}</b></div>`);
+    rows.push(dish ? `<button class="det det-link" data-dish="${esc(dish)}"><span class="ico">${ico("utensils")}</span><b>${esc(m)}</b><span class="go">${ico("chevron-right")}</span></button>`
+      : `<div class="det"><span class="ico">${ico("utensils")}</span><b>${esc(m)}</b></div>`);
   });
-  rows.push(`<div class="det"><span class="ico">🕒</span><span>${e.last_ts
+  rows.push(`<div class="det"><span class="ico">${ico("clock")}</span><span>${e.last_ts
     ? `Zuletzt gekauft ${esc(ago(e.last_ts))}${e.last_store ? ` bei ${esc(e.last_store)}` : ""}${e.last_by ? ` (${esc(e.last_by)})` : ""}${e.buys > 1 ? ` · ${e.buys}× insgesamt` : ""}`
     : "Noch nie gekauft"}</span></div>`);
   let move = "";
@@ -330,7 +344,7 @@ function entryDetails(e, list) {
       <div class="chips">${moveOrder(cur).map((x) => `<button class="chip move" data-move="${e.id}|${esc(x)}">${esc(x)}</button>`).join("")}</div>`;
   }
   return `<div class="details" data-details="${e.id}">
-    <button class="det-more" data-itemsheet="${e.item_id}" aria-label="Artikel bearbeiten">⋯</button>
+    <button class="det-more" data-itemsheet="${e.item_id}" aria-label="Artikel bearbeiten">${ico("ellipsis")}</button>
     ${rows.join("")}${move}</div>`;
 }
 
@@ -340,11 +354,11 @@ function entryRow(e, opts = {}, list = null) {
   if (e.done && e.done_at) meta.push(`${esc(ago(e.done_at))}${e.done_by ? " · " + esc(e.done_by) : ""}`);
   const open = !e.done && openEntry === e.id;
   return `<div class="entry-wrap ${open ? "open" : ""}" data-wrap="${e.id}"><div class="swipe-bg">Entfernen</div><div class="entry ${e.done ? "done" : ""}" data-id="${e.id}">
-    <span class="dot" style="background:${catColor(e.category)}"></span>
-    <button class="box" data-box="${e.id}" aria-label="${e.done ? "Wieder auf die Liste" : "Abhaken"}">${e.done ? "✓" : ""}</button>
-    <div class="main"><div class="name">${esc(e.name)}${e.qty ? `<span class="qty">${esc(e.qty)}</span>` : ""}${!e.done && e.meals && e.meals.length
-        ? `<span class="mealmark" title="${esc(e.meals.join(", "))}">🍽${e.meals.length > 1 ? `<b>${e.meals.length}</b>` : ""}</span>` : ""}</div>
-      ${meta.length ? `<div class="meta">${meta.join(" · ")}</div>` : ""}</div>
+    <button class="box" data-box="${e.id}" style="--c:${catColor(e.category)}" aria-label="${e.done ? "Wieder auf die Liste" : "Abhaken"}">${ico(e.done ? "repeat" : "check")}</button>
+    <div class="main"><div class="name">${esc(e.name)}${!e.done && e.meals && e.meals.length
+        ? `<span class="mealmark" title="${esc(e.meals.join(", "))}">${ico("utensils")}${e.meals.length > 1 ? `<b>${e.meals.length}</b>` : ""}</span>` : ""}</div>
+      ${meta.length ? `<div class="meta">${meta.join(", ")}</div>` : ""}</div>
+    ${e.qty ? `<span class="qty">${esc(e.qty)}</span>` : ""}
   </div>${open && list ? entryDetails(e, list) : ""}</div>`;
 }
 
@@ -415,7 +429,10 @@ function bindEntries(root, list) {
             had || r.id === id ? null : async () => { await api({ op: "delete_entry", id: r.id }); load(); });
           load(); return;
         }
-        el.classList.add("done", "leaving");
+        el.classList.add("ticked");
+        holdUntil = Date.now() + 520;
+        const wrap = el.parentElement;
+        setTimeout(() => { wrap.style.height = wrap.offsetHeight + "px"; void wrap.offsetHeight; wrap.classList.add("gone"); wrap.style.height = "0px"; }, 260);
         if (openEntry === id) inlineDirty = null;
         await flushInline();
         openEntry = null;
@@ -499,7 +516,7 @@ function renderShop() {
   const keepScroll = bar.scrollLeft;
   bar.innerHTML = tabs.map((t) => {
     const n = t === "Alle" ? open.length : counts[t];
-    if (t === "Alle") return `<button data-store="Alle" class="all ${storeTab === "Alle" ? "on" : ""}">Alle<span class="count">${n}</span></button>`;
+    if (t === "Alle") return `<button data-store="Alle" class="all ${storeTab === "Alle" ? "on" : ""}">Alle${n ? `<span class="count">${n}</span>` : ""}</button>`;
     return `<button data-store="${esc(t)}" class="logo-tab ${t === storeTab ? "on" : ""} ${!n ? "empty" : ""}" title="${esc(t)}" aria-label="${esc(t)}">
       ${storeLogo(t, 40)}${n ? `<span class="badge-c">${n}</span>` : ""}</button>`;
   }).join("");
@@ -511,23 +528,39 @@ function renderShop() {
 
   let html = "";
   const stores = storeTab === "Alle" ? S.stores : [storeTab];
+  const storesOpen = S.stores.filter((s) => counts[s] > 0).length;
   for (const s of stores) {
     const ids = S.order[s].filter((id) => byId[id] && !byId[id].done && storeOf(byId[id]) === s);
     if (!ids.length) continue;
     const learned = S.learned_sessions[s];
-    html += `<div class="group">${storeTab === "Alle" ? `<div class="group-title"><b>${esc(s)}</b><small>${ids.length} Artikel</small></div>` : ""}
-      <div class="entries">${ids.map((id) => entryRow(byId[id], {}, list)).join("")}</div>
-      ${storeTab !== "Alle" ? `<div class="muted" style="font-size:12px;margin:6px 4px">${learned ? `Sortiert nach eurem Laufweg (${learned} ${learned === 1 ? "Einkauf" : "Einkäufe"} gelernt)` : "Sortiert nach Kategorie – lernt mit jedem Einkauf euren Laufweg"}</div>` : ""}
+    // Abteilungen in der Reihenfolge des Laufwegs (mittlere Position ihrer Artikel)
+    const groups = new Map();
+    ids.forEach((id, i) => { const c = byId[id].category; if (!groups.has(c)) groups.set(c, { ids: [], sum: 0 }); const g = groups.get(c); g.ids.push(id); g.sum += i; });
+    const depts = [...groups].sort((a, b) => a[1].sum / a[1].ids.length - b[1].sum / b[1].ids.length);
+    html += `<div class="group">${storeTab === "Alle" && storesOpen > 1 ? `<div class="store-title">${storeLogo(s, 30)}<b>${esc(s)}</b></div>` : ""}
+      ${depts.map(([c, g]) => `<section class="aisle" style="--c:${catColor(c)}"><h3 class="sign">${catTile(c)}<span>${esc(catName(c))}</span></h3>
+        <div class="entries">${g.ids.map((id) => entryRow(byId[id], {}, list)).join("")}</div></section>`).join("")}
+      ${storeTab !== "Alle" ? `<div class="learn-note">${learned ? `Sortiert nach eurem Laufweg (${learned} ${learned === 1 ? "Einkauf" : "Einkäufe"} gelernt)` : "Sortiert nach Kategorie – lernt mit jedem Einkauf euren Laufweg"}</div>` : ""}
     </div>`;
   }
-  if (!open.length) html = `<div class="empty"><b>Alles erledigt</b>Oben eintippen, was fehlt.</div>`;
-  else if (!html) html = `<div class="empty"><b>Nichts für ${esc(storeTab)}</b>Was du jetzt eintippst, landet bei ${esc(storeTab)}.</div>`;
+  // Einkauf im Gang: was in den letzten 3 Stunden abgehakt wurde, liegt "im Wagen"
+  const since = Date.now() / 1000 - 3 * 3600, mine = (e) => storeTab === "Alle" || storeOf(e) === storeTab;
+  const cart = done.filter((e) => e.done_at > since && mine(e)), left = open.filter(mine).length;
+  $("#trip").innerHTML = cart.length && left ? `<div class="trip"><span><b>${cart.length}</b> im Wagen, <b>${left}</b> ${left === 1 ? "fehlt" : "fehlen"} noch</span>
+    <div class="progress"><div style="width:${Math.round(100 * cart.length / (cart.length + left))}%"></div></div></div>` : "";
+  if (!open.length && cart.length > 2) {
+    const min = Math.max(1, Math.round((cart[0].done_at - cart[cart.length - 1].done_at) / 60));
+    const cats = [...new Set(cart.map((e) => e.category))].slice(0, 6);
+    html = `<div class="empty finish"><div class="tiles">${cats.map((c) => catTile(c)).join("")}</div><b>Alles im Wagen</b>${cart.length} Artikel in ${min} ${min === 1 ? "Minute" : "Minuten"}.</div>`;
+  } else if (!open.length) html = `<div class="empty"><div class="tiles">${["obst", "milch", "brot"].map((c) => catTile(c)).join("")}</div><b>Die Liste ist leer</b>Tippe auf das Plus und trag ein, was fehlt.</div>`;
+  else if (!html) html = `<div class="empty"><div class="tiles">${storeLogo(storeTab, 52)}</div><b>Nichts für ${esc(storeTab)}</b>Was du jetzt eintippst, landet bei ${esc(storeTab)}.</div>`;
   const hist = (storeTab === "Alle" ? done : done.filter((e) => storeOf(e) === storeTab)).slice(0, 50);
   if (hist.length) {
-    html += `<div class="group-title hist-title"><b>Zuletzt erledigt</b><small>Kreis antippen = wieder drauf</small></div>
-      <div class="entries history">${hist.map((e) => entryRow(e, { noEdit: true })).join("")}</div>`;
+    html += `<div class="group-title hist-title"><b>Zuletzt gekauft</b><small>Pfeile setzen es wieder auf die Liste</small></div>
+      <div class="entries history">${hist.slice(0, histAll ? 50 : 5).map((e) => entryRow(e, { noEdit: true })).join("")}</div>${hist.length > 5 ? `<button class="btn-ghost wide" id="hist-more">${histAll ? "Weniger zeigen" : `Alle ${hist.length} zeigen`}</button>` : ""}`;
   }
   $("#shop-list").innerHTML = html;
+  if ($("#hist-more")) $("#hist-more").onclick = () => { histAll = !histAll; renderShop(); };
   bindEntries($("#shop-list"), list);
 }
 
@@ -628,7 +661,9 @@ function askPacks(queue, done) {
 }
 addInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); addFromInput(); } });
 addInput.addEventListener("input", () => { renderAutocomplete(); renderAssist(); });
-addInput.addEventListener("focus", () => { assistOpen = true; renderAssist(); renderAutocomplete(); });
+addInput.addEventListener("focus", () => {
+  if (window.scrollY > 0) requestAnimationFrame(() => window.scrollTo(0, 0));      // sonst liegen die Vorschlaege ausser Sicht
+  assistOpen = true; renderAssist(); renderAutocomplete(); });
 addInput.addEventListener("blur", () => { setTimeout(() => { if (document.activeElement !== addInput) { assistOpen = false; renderAutocomplete(); if (Date.now() > noAssistUntil) keepAssist(); else renderAssist(); } }, 250); });
 
 function keepAssist() {           // Vorschlaege nach dem Befuellen noch kurz zeigen
@@ -670,10 +705,10 @@ function renderAutocomplete() {
   const exact = S.catalog.some((c) => norm(c.name) === q || (c.aliases || []).some((a) => norm(a) === q)) || onList.some((x) => norm(x.e.name) === q);
   let html = "";
   if (onList.length) html += `<div class="ac-label">${onList.some((x) => x.score >= 2) ? "Schon auf der Liste" : "Ähnlich auf der Liste"}</div>`
-    + onList.map((x) => `<button class="onlist" data-jump="${x.e.id}"><span>${esc(x.e.name)}${x.e.qty ? ` <small class="muted">${esc(x.e.qty)}</small>` : ""}</span><span class="muted">ansehen ›</span></button>`).join("");
+    + onList.map((x) => `<button class="onlist" data-jump="${x.e.id}"><span>${esc(x.e.name)}${x.e.qty ? ` <small class="muted">${esc(x.e.qty)}</small>` : ""}</span><span class="muted">ansehen</span></button>`).join("");
   if (hits.length) html += (onList.length ? `<div class="ac-label">Hinzufügen</div>` : "")
-    + hits.map((h) => `<button data-name="${esc(h.name)}"><span>${esc(h.name)}${h.pack ? ` <small class="muted">${esc(h.pack)}</small>` : ""}</span><span class="muted">${esc(catName(h.category))}</span></button>`).join("");
-  if (!exact) html += `<button class="addnew" data-new="1"><span>„${esc(nameRaw)}“ hinzufügen?</span><span>＋</span></button>`;
+    + hits.map((h) => `<button data-name="${esc(h.name)}"><span class="ac-name">${catTile(h.category, "s")}<span>${esc(h.name)}${h.pack ? ` <small class="muted">${esc(h.pack)}</small>` : ""}</span></span></button>`).join("");
+  if (!exact) html += `<button class="addnew" data-new="1"><span>„${esc(nameRaw)}“ hinzufügen?</span>${ico("plus")}</button>`;
   box.innerHTML = html;
   $$("button", box).forEach((b) => (b.onmousedown = (e) => e.preventDefault()));
   $$("[data-jump]", box).forEach((b) => (b.onclick = () => focusEntry(+b.dataset.jump)));
@@ -696,7 +731,7 @@ function renderAssist() {
   if (sugg.length) {
     html += `<div class="card"><div class="muted" style="font-size:13px;margin-bottom:2px">Wäre mal wieder Zeit für …</div>
       ${sugg.map((s) => `<div class="sugg"><div class="txt"><b>${esc(s.name)}</b>
-        <small>zuletzt ${fmtAgo(s.since_days)} · sonst etwa ${fmtEvery(s.interval_days)}</small></div>
+        <small>${fmtAgo(s.since_days)}, sonst ${fmtEvery(s.interval_days)}</small></div>
         <button class="no" data-snooze="${s.item_id}">Noch da</button><button class="yes" data-add="${esc(s.name)}">Drauf</button></div>`).join("")}</div>`;
   }
   if (freq.length) {
@@ -723,7 +758,7 @@ function renderAssist() {
 async function openItemSheet(itemId) {
   const { item } = await api({ op: "item_detail", item_id: itemId });
   const rhythm = item.learned_interval ? `Gelernt: etwa ${fmtEvery(item.learned_interval)} (${item.purchases} Käufe)`
-    : `${item.purchases}× gekauft – Rhythmus wird ab 3 Käufen gelernt`;
+    : `${item.purchases}× gekauft – Rhythmus wird ab dem zweiten Kauf gelernt`;
   const stores = ["", ...S.stores];
   openSheet(`<h3>${esc(item.name)}</h3>
     <label>Name</label><input type="text" id="i-name" value="${esc(item.name)}">
@@ -782,13 +817,13 @@ function codesHtml(item) {
   const rows = [];
   for (const b of item.barcodes || []) rows.push(`<div class="tag-row"><span class="code-ico">${BARCODE_SVG}</span><div class="txt"><b>${esc(b.product || "Barcode")}</b>
       <small>${esc([b.brand, b.qty, b.code].filter(Boolean).join(" · "))}</small></div>
-      <button class="btn-ghost danger" data-ibc="${esc(b.code)}" aria-label="Barcode löschen">✕</button></div>`);
+      <button class="btn-ghost danger" data-ibc="${esc(b.code)}" aria-label="Barcode löschen">${ico("x")}</button></div>`);
   for (const t of item.tags || []) {
     const qr = t.tag_id.startsWith("einkauf-");
     rows.push(`<div class="tag-row"><span class="code-ico">${qr ? "▦" : "📶"}</span><div class="txt"><b>${qr ? "QR-Etikett" : "NFC-Tag"}</b>
       <small>${esc(t.tag_id)}</small></div>
       ${qr ? `<button class="btn-ghost" data-iqr="${esc(t.tag_id)}">QR</button>` : ""}
-      <button class="btn-ghost danger" data-itag="${esc(t.tag_id)}" aria-label="Tag löschen">✕</button></div>`);
+      <button class="btn-ghost danger" data-itag="${esc(t.tag_id)}" aria-label="Tag löschen">${ico("x")}</button></div>`);
   }
   return rows.length ? rows.join("") : `<p class="muted" style="margin:4px 0">Noch nichts hinterlegt.</p>`;
 }
@@ -923,14 +958,14 @@ function mealHtml(m) {
   const open = expanded.has(m.id);
   let foot;
   if (weekEdit[key]) foot = editorHtml(key);
-  else foot = `<div class="meal-foot"><button class="ing-toggle" data-exp="${m.id}">${n ? `${open ? "▾" : "▸"} ${n} ${n === 1 ? "Zutat" : "Zutaten"}` : "Keine Zutaten"}</button>
+  else foot = `<div class="meal-foot"><button class="ing-toggle" data-exp="${m.id}">${n ? `${ico("chevron-down", open ? "up" : "")}${n} ${n === 1 ? "Zutat" : "Zutaten"}` : "Keine Zutaten"}</button>
       <button class="btn-ghost small ${m.on_list || m.bought ? "onlist" : ""}" data-tolist="${m.id}">${m.on_list ? "✓ Auf der Liste" : m.bought ? "✓ Eingekauft" : "Auf die Liste …"}</button></div>`
     + (open && n ? `<div class="ings">${m.ingredients.map((x) => `<span class="chip">${esc(scaleLine(x, m.portions, m.servings))}</span>`).join("")}</div>` : "");
   return `<div class="meal" data-meal="${m.id}">
-    <div class="dish-row">${m.image ? `<img class="thumb" src="${esc(m.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ""}
+    <div class="dish-row">${m.image ? `<img class="thumb" src="${esc(m.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="thumb ph">${ico("utensils")}</span>`}
       <div class="dish-title" data-dish-open="${m.id}" title="${esc(m.title)}">${esc(m.short)}</div>
-      ${m.url ? `<a class="recipe-link" href="${esc(m.url)}" target="_blank" rel="noopener" title="Rezept öffnen">↗</a>` : ""}
-      <span class="drag" data-drag="${m.id}" title="Ziehen zum Verschieben">⠿</span></div>
+      ${m.url ? `<a class="recipe-link" href="${esc(m.url)}" target="_blank" rel="noopener" title="Rezept öffnen">${ico("external-link")}</a>` : ""}
+      <span class="drag" data-drag="${m.id}" title="Ziehen zum Verschieben">${ico("grip-vertical")}</span></div>
     ${foot}</div>`;
 }
 
@@ -959,10 +994,10 @@ function renderWeek() {
 
   $("#week-days").innerHTML = S.week.map((d) => {
     const head = d.extra
-      ? `<div class="day-head"><b>Extras</b><small>Desserts, Kuchen, Snacks – auf einen Tag ziehen</small></div>`
-      : (() => { const dt = new Date(d.day + "T12:00"); return `<div class="day-head"><b>${DAYS_LONG[dt.getDay()]}</b><small>${dt.getDate()}.${dt.getMonth() + 1}.</small></div>`; })();
+      ? `<div class="day-head"><b>Extras</b><small>Dessert, Kuchen, Snacks</small></div>`
+      : (() => { const dt = new Date(d.day + "T12:00"); return `<div class="day-head"><b>${isToday(d.day) ? "Heute" : DAYS_LONG[dt.getDay()]}</b><small>${dt.getDate()}.${dt.getMonth() + 1}.</small></div>`; })();
     const empty = !d.meals.length && !weekEdit["n:" + d.day];
-    return `<div class="card day ${isToday(d.day) ? "today" : ""} ${d.extra ? "extra" : ""} ${empty ? "empty-day" : ""}" data-day="${d.day}">
+    return `<div class="card day ${isToday(d.day) ? "today" : !d.extra && new Date(d.day + "T23:59") < new Date() ? "past" : ""} ${d.extra ? "extra" : ""} ${empty ? "empty-day" : ""}" data-day="${d.day}">
       ${head}${d.meals.map(mealHtml).join("")}${newSlotHtml(d.day, d.meals.length > 0)}</div>`;
   }).join("");
   bindWeek();
@@ -1044,9 +1079,9 @@ function dishRow(d) {
   const meta = [d.ingredients.length ? `${d.ingredients.length} ${d.ingredients.length === 1 ? "Zutat" : "Zutaten"}` : null,
     d.last_used ? `zuletzt ${ago(d.last_used)}` : null, d.url ? "Rezept" : null].filter(Boolean).join(" · ");
   return `<div class="dd-item" data-dish="${esc(d.name)}">
-    ${d.image ? `<img class="thumb sm" src="${esc(d.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="thumb sm ph">🍽</span>`}
+    ${d.image ? `<img class="thumb sm" src="${esc(d.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="thumb sm ph">${ico("utensils")}</span>`}
     <div class="dd-main"><div class="dd-name">${esc(d.short || d.name)}</div>${meta ? `<div class="dd-meta">${meta}</div>` : ""}</div>
-    <button class="dd-del" data-deldish="${esc(d.name)}" aria-label="Gericht vergessen">✕</button></div>`;
+    <button class="dd-del" data-deldish="${esc(d.name)}" aria-label="Gericht vergessen">${ico("x")}</button></div>`;
 }
 function renderDropdown(day, raw) {
   const dd = $(`[data-dd="${day}"]`);
@@ -1177,8 +1212,8 @@ function bindIngSuggest(inp) {
     if (!hits.length && exact) return;
     const box = document.createElement("div");
     box.className = "autocomplete ing-ac";
-    box.innerHTML = hits.map((h) => `<button data-n="${esc(h.name)}"><span>${esc(h.name)}${h.pack ? ` <small class="muted">${esc(h.pack)}</small>` : ""}</span><span class="muted">${esc(catName(h.category))}</span></button>`).join("")
-      + (!exact ? `<button class="addnew" data-n="${esc(raw)}"><span>„${esc(raw)}“ hinzufügen?</span><span>＋</span></button>` : "");
+    box.innerHTML = hits.map((h) => `<button data-n="${esc(h.name)}"><span class="ac-name">${catTile(h.category, "s")}<span>${esc(h.name)}${h.pack ? ` <small class="muted">${esc(h.pack)}</small>` : ""}</span></span></button>`).join("")
+      + (!exact ? `<button class="addnew" data-n="${esc(raw)}"><span>„${esc(raw)}“ hinzufügen?</span>${ico("plus")}</button>` : "");
     row.after(box);
     $$("button", box).forEach((b) => {
       b.onmousedown = (e) => e.preventDefault();
@@ -1202,7 +1237,7 @@ async function openDishSheet(meal, dishName) {
   const rowsHtml = () => rows.map((r, i) => `<div class="ing-row" data-row="${i}">
       <input class="q" value="${esc(r.qty)}" placeholder="Menge" inputmode="text">
       <input class="t" value="${esc(r.text)}" placeholder="Zutat">
-      <button class="dd-del" data-rm="${i}" aria-label="Zutat entfernen">✕</button></div>`).join("");
+      <button class="dd-del" data-rm="${i}" aria-label="Zutat entfernen">${ico("x")}</button></div>`).join("");
   const collect = (sh) => { rows = $$(".ing-row", sh).map((el) => ({ qty: $(".q", el).value.trim(), text: $(".t", el).value.trim() })); };
   openSheet(`<h3>Rezept bearbeiten</h3>
     <label>Name</label><input type="text" id="d-name" value="${esc(dish.name)}">
@@ -1315,7 +1350,7 @@ function renderWeekLists() {
       <small>${s.due_now ? "jetzt fällig" : "im Lauf der Woche fällig"} · etwa ${fmtEvery(s.interval_days)}</small></div>
       <button class="no" data-snooze="${s.item_id}">Noch da</button><button class="yes" data-add="${esc(s.name)}">Drauf</button></div>`).join("")}
       <div class="row-actions"><button class="btn-ghost" id="due-all">Alle drauf</button></div></div>`
-    : `<div class="card muted">Noch nichts fällig. Die App lernt euren Rhythmus ab dem dritten Kauf eines Artikels.</div>`;
+    : `<div class="card muted">Noch nichts fällig. Die App lernt euren Rhythmus ab dem zweiten Kauf eines Artikels.</div>`;
   $$("#week-due [data-add]").forEach((b) => (b.onclick = async () => { await api({ op: "add_item", name: b.dataset.add, source: "vorschlag" }); load(); }));
   $$("#week-due [data-snooze]").forEach((b) => (b.onclick = async () => { await api({ op: "snooze", item_id: +b.dataset.snooze }); load(); }));
   const da = $("#due-all");
@@ -1337,11 +1372,11 @@ function renderProjects() {
   $("#projects").hidden = !!projectId;
   $("#project-detail").hidden = !projectId;
   if (!projectId) {
-    $("#projects").innerHTML = projects.map((p) => {
+    $("#projects").innerHTML = (projects.length ? "" : `<div class="empty"><div class="tiles"><span class="tile" style="--c:oklch(0.79 0.1 58)">${ico("hammer")}</span></div><b>Noch kein Projekt</b>Für alles, was nicht zum Wocheneinkauf gehört, z. B. Material fürs Baumhaus.</div>`) + projects.map((p) => {
       const pct = p.total ? Math.round(((p.total - p.open) / p.total) * 100) : 0;
       return `<div class="card project" data-p="${p.id}"><div class="p-main"><b>${esc(p.name)}</b>
         <div class="muted" style="font-size:13px">${p.open} offen${p.store ? " · " + esc(p.store) : ""}</div>
-        <div class="progress"><div style="width:${pct}%"></div></div></div><span class="muted">›</span></div>`;
+        <div class="progress"><div style="width:${pct}%"></div></div></div>${ico("chevron-right")}</div>`;
     }).join("") + `<button class="btn" id="project-new" style="width:100%;padding:14px;margin-top:6px">+ Neues Projekt</button>`;
     $$("[data-p]").forEach((el) => (el.onclick = () => { projectId = +el.dataset.p; renderProjects(); }));
     $("#project-new").onclick = () => openSheet(`<h3>Neues Projekt</h3>
@@ -1399,8 +1434,8 @@ function renderStores() {
   const rows = S.store_rows;
   $("#stores").innerHTML = rows.map((r, i) => `<div class="store-row" data-store-id="${r.id}">
       ${storeLogo(r.name, 34)}<div class="txt"><b>${esc(r.name)}</b><small>${r.zone ? "Popup: " + esc(r.zone_name) : "ohne Popup"}${i === 0 ? " · Standardmarkt" : ""}</small></div>
-      <button class="btn-ghost small" data-mv="${r.id}|-1" ${i === 0 ? "disabled" : ""}>↑</button>
-      <button class="btn-ghost small" data-mv="${r.id}|1" ${i === rows.length - 1 ? "disabled" : ""}>↓</button></div>`).join("")
+      <button class="btn-ghost small" aria-label="nach oben" data-mv="${r.id}|-1" ${i === 0 ? "disabled" : ""}>${ico("arrow-up")}</button>
+      <button class="btn-ghost small" data-mv="${r.id}|1" aria-label="nach unten" ${i === rows.length - 1 ? "disabled" : ""}>${ico("arrow-down")}</button></div>`).join("")
     + `<button class="btn" id="store-add" style="width:100%;margin-top:10px">+ Markt hinzufügen</button>`;
   $$("#stores [data-mv]").forEach((b) => (b.onclick = async (e) => {
     e.stopPropagation();
@@ -1527,10 +1562,10 @@ function renderDishesMore() {
   const list = S.dishes.filter((d) => !q || norm(d.name).includes(q) || norm(d.short || "").includes(q))
     .sort((a, b) => (a.short || a.name).localeCompare(b.short || b.name, "de"));
   $("#dish-list-more").innerHTML = list.length ? `<div class="entries">${list.slice(0, 1000).map((d) => `<div class="entry" data-dishname="${esc(d.name)}">
-      ${d.image ? `<img class="thumb sm" style="margin-left:-2px" src="${esc(d.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="thumb sm ph">🍽</span>`}
+      ${d.image ? `<img class="thumb sm" style="margin-left:-2px" src="${esc(d.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="thumb sm ph">${ico("utensils")}</span>`}
       <div class="main"><div class="name">${esc(d.short || d.name)}</div>
       <div class="meta">${d.ingredients.length} ${d.ingredients.length === 1 ? "Zutat" : "Zutaten"}${d.used ? ` · ${d.used}× geplant` : ""}${d.url ? " · Rezept-Link" : ""}</div></div>
-      <span class="edit">›</span></div>`).join("")}</div>` : `<p class="muted">Noch keine Rezepte. Im Wochenplan ein Gericht eintragen oder einen Rezept-Link einfügen.</p>`;
+      <span class="edit">${ico("chevron-right")}</span></div>`).join("")}</div>` : `<p class="muted">Noch keine Rezepte. Im Wochenplan ein Gericht eintragen oder einen Rezept-Link einfügen.</p>`;
   $$("#dish-list-more [data-dishname]").forEach((el) => (el.onclick = () => openDishSheet(null, el.dataset.dishname)));
 }
 
@@ -1697,7 +1732,12 @@ function renderMerges() {
   $$("[data-mgno]", box).forEach((b) => (b.onclick = async () => { await api({ op: "dismiss_merge", key: list[+b.dataset.mgno].key }); load(); }));
 }
 
+const MORE = { rezepte: "Rezepte", artikel: "Artikel", maerkte: "Märkte", info: "Info" };
 function renderMore() {
+  const todo = (S.merge_suggestions || []).length;
+  $("#more-tabs").innerHTML = Object.entries(MORE).map(([k, t]) => `<button data-mt="${k}" class="${k === moreTab ? "on" : ""}">${t}${k === "artikel" && todo ? `<span class="count-badge">${todo}</span>` : ""}</button>`).join("");
+  $$("[data-mt]").forEach((b) => (b.onclick = () => { moreTab = b.dataset.mt; window.scrollTo(0, 0); renderMore(); }));
+  $$("[data-more]").forEach((d) => (d.hidden = d.dataset.more !== moreTab));
   renderStores();
   renderMerges();
   renderDishesMore();
@@ -1707,10 +1747,10 @@ function renderMore() {
   const q = norm($("#catalog-search").value || "");
   const items = S.catalog.filter((c) => !q || norm(c.name).includes(q) || (c.aliases || []).some((a) => norm(a).includes(q))).slice(0, 500);
   $("#catalog").innerHTML = items.length ? `<div class="entries">${items.map((c) => `<div class="entry" data-item="${c.id}">
-      <span class="dot" style="background:${catColor(c.category)}"></span>
+      ${catTile(c.category)}
       <div class="main"><div class="name">${esc(c.name)}</div>
       <div class="meta">${esc(catName(c.category))}${c.default_store ? " · " + esc(c.default_store) : ""}${c.interval_days ? " · alle " + c.interval_days + " T." : ""}</div></div>
-      <span class="edit">›</span></div>`).join("")}</div>` : `<p class="muted">Keine Artikel.</p>`;
+      <span class="edit">${ico("chevron-right")}</span></div>`).join("")}</div>` : `<p class="muted">Keine Artikel.</p>`;
   $$("#catalog [data-item]").forEach((el) => (el.onclick = () => openItemSheet(+el.dataset.item)));
 
   const lines = [`Home Assistant: ${S.ha ? "verbunden" : "nicht verbunden"}`, `Angemeldet als: ${esc(S.me.name)}`];
@@ -1735,16 +1775,26 @@ function printLabels(tags) {
 }
 
 // ---------------------------------------------------------------- Navigation
-$$("#tabbar button").forEach((b) => (b.onclick = () => {
+$$("#tabbar [data-view]").forEach((b) => (b.onclick = () => {
   view = b.dataset.view;
+  if (view === "more" && S && (S.merge_suggestions || []).length) moreTab = "artikel";      // dort wartet das rote Badge
   $("#toast").hidden = true;
-  $$("#tabbar button").forEach((x) => x.classList.toggle("active", x === b));
+  $$("#tabbar [data-view]").forEach((x) => x.classList.toggle("active", x === b));
   $$(".view").forEach((v) => v.classList.toggle("active", v.id === "view-" + view));
   if (view !== "projects") projectId = null;
   window.scrollTo(0, 0);
   render();
   syncHistory();
 }));
+
+// Plus in Daumenreichweite: von ueberall sofort eintippen
+$("#fab").onclick = () => {
+  const project = view === "projects" && projectId;
+  if (!project && view !== "list") $('#tabbar [data-view="list"]').click();
+  const inp = project ? $("#padd-input") : addInput;
+  inp.focus({ preventScroll: true });
+  requestAnimationFrame(() => window.scrollTo(0, 0));
+};
 
 document.addEventListener("pointerdown", (e) => {
   if (openEntry === null) return;
@@ -1776,6 +1826,13 @@ function applyHaTheme() {
       const hex = c.fillStyle.replace("#", "");
       const lum = hex.length === 6 ? (parseInt(hex.slice(0, 2), 16) * 299 + parseInt(hex.slice(2, 4), 16) * 587 + parseInt(hex.slice(4, 6), 16) * 114) / 1000 : 0;
       root.dataset.scheme = lum < 128 ? "dark" : "light";
+    }
+    const acc = cs.getPropertyValue("--primary-color").trim();        // lesbare Schrift auf der Akzentfarbe
+    if (acc) {
+      const c = document.createElement("canvas").getContext("2d");
+      c.fillStyle = acc;
+      const n = parseInt(c.fillStyle.slice(1), 16);
+      root.style.setProperty("--on-accent", ((n >> 16) * 299 + ((n >> 8) & 255) * 587 + (n & 255) * 114) / 1000 > 105 ? "#04202e" : "#fff");
     }
   } catch (e) { /* anderer Ursprung oder ausserhalb von HA: eigene Standardfarben */ }
 }

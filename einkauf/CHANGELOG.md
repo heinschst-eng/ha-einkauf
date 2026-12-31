@@ -1,3 +1,13 @@
+## 1.0.0 – neues Aussehen
+- Liste nach Abteilungen mit farbigem Schild und Symbol, in der Reihenfolge eures Laufwegs
+- Größere, besonders gut lesbare Schrift; Mengen rechtsbündig; größere Tippflächen
+- Plus unten in Daumenreichweite: von jeder Seite sofort eintippen
+- Beim Einkaufen: Fortschritt „8 im Wagen, 12 fehlen noch“, sichtbare Rückmeldung beim Abhaken
+- „Mehr“ in Reiter geteilt: Rezepte, Artikel, Märkte, Info
+- Woche: Heute hervorgehoben, vergangene Tage zurückgenommen, größere Bilder
+- Verlauf zeigt zuerst nur die letzten fünf
+- Die Zurücktaste verschiebt die Ansicht nicht mehr
+
 ## 0.19.0
 Klüger
 - Hinweise werden erkannt: „Apfelsaft, wenn es keinen Punsch gibt“, „Cocktailtomaten ca. 30 Stück“, „Wiener für Bene“ sind ein Artikel mit Notiz
