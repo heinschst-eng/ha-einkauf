@@ -1,3 +1,7 @@
+## 1.0.1
+- Schrift, Schilder und Zeilen wieder kompakter
+- Schnelles Doppeltippen zoomt die Ansicht nicht mehr auf
+
 ## 1.0.0 – neues Aussehen
 - Liste nach Abteilungen mit farbigem Schild und Symbol, in der Reihenfolge eures Laufwegs
 - Größere, besonders gut lesbare Schrift; Mengen rechtsbündig; größere Tippflächen
