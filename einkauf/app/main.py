@@ -268,12 +268,19 @@ class App:
             await self.changed()
 
     async def on_person_move(self, eid, old_st, new_st):
-        if not old_st or old_st.get("state") in ("unknown", "unavailable"):
+        if not old_st or old_st.get("state") in ("unknown", "unavailable") or new_st.get("state") in ("unknown", "unavailable"):
             return
         was_in, now_in = self.state_in_zone(old_st), self.state_in_zone(new_st)
         new = new_st.get("state")
         persons = {p["entity_id"]: p for p in self.persons()}
         p = persons.get(eid)
+        if p and not p["notify"]:              # nach einem HA-Neustart melden sich die Handys erst spaeter an
+            try:
+                self.ha.services = await self.ha.call({"type": "get_services"})
+                persons = {x["entity_id"]: x for x in self.persons()}
+                p = persons.get(eid)
+            except Exception as e:  # noqa: BLE001
+                log.info("Dienste nicht aktualisiert: %s", e)
         if not p:
             return
         now = time.time()
@@ -288,7 +295,10 @@ class App:
                 self.last_enter_push[eid] = now
                 log.info("Popup an %s: %d Artikel fuer %s%s", p["name"], n, ", ".join(here), "" if p["notify"] else " (kein Handy zugeordnet)")
                 parts = ", ".join(f"{s} {len(v)}" for s, v in per.items() if v)
-                await self.ha.notify(p["notify"], f"{new}: {n} Artikel auf der Liste", f"{parts} – tippen zum Öffnen",
+                due = [s["name"] for s in self.db.suggestions(0, 40)
+                       if s["n"] >= 3 and (s["store"] or self.db.stores[0]) in here][:3]
+                forgot = f" · Vergessen? {', '.join(due)}" if due else ""
+                await self.ha.notify(p["notify"], f"{new}: {n} Artikel auf der Liste", f"{parts}{forgot} – tippen zum Öffnen",
                                      url=self.open_url, tag="einkauf_zone",
                                      actions=[{"action": "URI", "title": "Liste öffnen", "uri": self.open_url}])
             # hoechstens alle 45 min, sonst nervt jedes Vorbeifahren und jeder GPS-Sprung
@@ -358,6 +368,7 @@ class App:
     # ================================================================ Abgleich / Veroeffentlichung
     async def import_loop(self):
         await self.ha.connected.wait()
+        failed = {}
         while True:
             for eid in self.opts.get("import_lists") or []:
                 try:
@@ -365,17 +376,29 @@ class App:
                 except Exception as e:  # noqa: BLE001
                     log.debug("Import %s: %s", eid, e)
                     continue
+                if eid in failed:                  # Entfernen klappte nicht: nicht noch einmal uebernehmen
+                    items = [it for it in items if it.get("uid") not in failed[eid]] + \
+                            [{**it, "again": True} for it in items if it.get("uid") in failed[eid]]
                 if not items:
+                    failed.pop(eid, None)
                     continue
                 src = "alexa" if "alexa" in eid else "ha"
-                for it in items:
-                    self.db.add_text(self.db.shop_list_id(), it.get("summary", ""), "Sprache" if src == "alexa" else "HA", src)
+                fresh = [it for it in items if not it.get("again")]
+                for it in fresh:
+                    try:
+                        self.db.add_text(self.db.shop_list_id(), it.get("summary") or "", "Sprache" if src == "alexa" else "HA", src)
+                    except Exception:  # noqa: BLE001
+                        log.exception("Eintrag nicht uebernommen: %s", it.get("summary"))
                 try:
                     await self.ha.todo_remove(eid, [it["uid"] for it in items if it.get("uid")])
+                    failed.pop(eid, None)
                 except Exception as e:  # noqa: BLE001
-                    log.warning("Konnte Eintraege aus %s nicht entfernen: %s", eid, e)
-                log.info("%d Eintraege aus %s uebernommen", len(items), eid)
-                await self.changed()
+                    if fresh:
+                        log.warning("Konnte Eintraege aus %s nicht entfernen: %s", eid, e)
+                    failed[eid] = {it.get("uid") for it in items if it.get("uid")}
+                if fresh:
+                    log.info("%d Eintraege aus %s uebernommen", len(fresh), eid)
+                    await self.changed()
             await asyncio.sleep(30)
 
     def snapshot(self):
@@ -491,10 +514,13 @@ class App:
         asyncio.create_task(self.fill_barcode_images())
         self.snapshot()
         while True:
-            if time.time() - getattr(self, "last_snapshot", 0) > SNAPSHOT_EVERY:
-                self.snapshot()
-            self.db.clear_done(older_than=DONE_KEEP)
-            self.db.x("DELETE FROM snoozes WHERE until<?", (time.time(),))
+            try:
+                if time.time() - getattr(self, "last_snapshot", 0) > SNAPSHOT_EVERY:
+                    self.snapshot()
+                self.db.clear_done(older_than=DONE_KEEP)
+                self.db.x("DELETE FROM snoozes WHERE until<?", (time.time(),))
+            except Exception:  # noqa: BLE001
+                log.exception("Aufraeumen fehlgeschlagen")
             await asyncio.sleep(600)
 
     def schedule_publish(self):
@@ -515,7 +541,7 @@ class App:
     async def changed(self):
         self.schedule_publish()
         dead = set()
-        for ws in self.clients:
+        for ws in list(self.clients):          # waehrend des Sendens kann sich ein Handy an- oder abmelden
             try:
                 await ws.send_str('{"type":"changed"}')
             except Exception:  # noqa: BLE001

@@ -1,3 +1,21 @@
+## 0.19.0
+Klüger
+- Hinweise werden erkannt: „Apfelsaft, wenn es keinen Punsch gibt“, „Cocktailtomaten ca. 30 Stück“, „Wiener für Bene“ sind ein Artikel mit Notiz
+- „Milch und Butter“ ergibt zwei Artikel, wenn beide bekannt sind
+- Übliche Menge: kauft ihr meistens 2 × Milch, wird das beim Eintragen vorgeschlagen
+- Rhythmus schon ab dem zweiten Kauf; reine Rezeptzutaten werden nicht als fällig vorgeschlagen
+- Laufweg wird auch ohne GPS gelernt, wenn das Abhaken nach einem echten Einkauf aussieht
+- Popup am Markt nennt bis zu drei fällige Artikel, die auf der Liste fehlen
+- Kategorien nach Wortende (Apfelsaft ist Saft), mehr Doppelte erkannt (Zwiebel gelb / Zwiebel)
+
+Behoben
+- Rezepte legten Artikel wie „Möhre/n“, „Stück/e Ingwer“ an; vorhandene werden bereinigt
+- Neues Gericht galt nach dem Löschen eines alten als eingekauft; im Funkloch Abgehaktes konnte einen falschen Artikel treffen
+- Alexa-Einträge kamen immer wieder, wenn HA sie nicht löschen konnte; ein Fehler dabei stoppte den Import dauerhaft
+- Zurückgenommener Artikel stand doppelt, wenn er schon wieder auf der Liste war
+- Falsche Erinnerung beim Verlassen, wenn HA den Standort kurz verlor
+- Abbruch, wenn sich beim Speichern gerade ein zweites Handy verband
+
 ## 0.18.0
 - Mehr > Rezepte: Import aus My Recipe Box (Sicherung als .rtk) mit Vorschau, Bildern, Portionen und Zubereitung; schon vorhandene Rezepte werden übersprungen
 - Rezept bearbeiten zeigt die Zubereitung, wenn eine hinterlegt ist

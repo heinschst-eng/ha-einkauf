@@ -68,13 +68,35 @@ NUM_WORDS = {"ein": 1, "eine": 1, "einen": 1, "zwei": 2, "drei": 3, "vier": 4, "
 NUM_WORD_RE = re.compile(r"^(" + "|".join(sorted(NUM_WORDS, key=len, reverse=True)) + r")\s+(.+)$", re.I)
 
 
-def parse_text(text: str):
-    """'2 Milch, Brot, 500g Hack' -> [(name, qty), ...]"""
+# 'Apfelsaft, wenn es keinen Punsch gibt' / 'Cocktailtomaten ca. 30 Stück' -> Hinweis zum Artikel, kein eigener Artikel
+NOTE_WORDS = r"(?:wenn|falls|aber|nur|bitte|oder|am besten|möglichst|mindestens|mind\.|höchstens|ca\.|circa|ungefähr|nicht|egal|für (?:den|die|das|dem|heute|morgen))"
+NOTE_START = re.compile(rf"^{NOTE_WORDS}(?=\s|\d|$)", re.I)
+NOTE_INSIDE = re.compile(rf"^(\S.*?)\s+({NOTE_WORDS}\s.+)$", re.I)
+NOTE_PAREN = re.compile(r"^(\S.*?)\s*\(([^()]+)\)\s*$")
+
+
+def split_note(text):
+    for rx in (NOTE_PAREN, NOTE_INSIDE):
+        m = rx.match(text)
+        if m:
+            return m.group(1).strip(" -–:"), m.group(2).strip()
+    return text, None
+
+
+def parse_text(text: str, known=lambda name: False):
+    """'2 Milch, Brot, 500g Hack' -> [(name, qty, hinweis), ...]. known: gibt es den Artikel genau so schon?"""
     out = []
     for part in SPLIT_RE.split(text):
         part = part.strip()
         if not part:
             continue
+        note = None
+        if not known(part.replace("\x01", ",")):
+            if out and NOTE_START.match(part):
+                name, qty, old = out[-1]
+                out[-1] = (name, qty, f"{old}, {part}" if old else part)
+                continue
+            part, note = split_note(part)
         w = NUM_WORD_RE.match(part)            # Sprachassistent: 'zwei Milch'
         if w:
             part = f"{NUM_WORDS[w.group(1).lower()]} {w.group(2)}"
@@ -96,7 +118,7 @@ def parse_text(text: str):
             name = name[0].upper() + name[1:]
             if re.fullmatch(r"tomaten?", name, re.I) and re.search(r"\bdosen?\b", qty or "", re.I):
                 name = "Dosen Tomaten"
-            out.append((name, qty))
+            out.append((name, qty, note))
     return out
 
 
@@ -125,9 +147,15 @@ STAPLES = {"salz", "pfeffer", "salz und pfeffer", "wasser", "öl", "olivenöl", 
            "zucker", "pflanzenöl", "speiseöl"}
 
 
+def _plural(m):
+    """'(n)' / '/n' am Wort: Mehrzahl-Kuerzel weglassen (den Artikel findet die App in Ein- und Mehrzahl)"""
+    return m.group(1)
+
+
 def parse_ingredient(line: str):
     """'500 g Hackfleisch, gemischtes' -> ('Hackfleisch', '500 g'); 'n. B. Salz' -> ('Salz', None)"""
-    line = re.sub(r"^(\s*[\d.,/½¼¾⅓⅔ -]+[A-Za-zÄÖÜäöüß]+)\((n|e)\)", r"\1/\2", line or "")     # 'Prise(n)' -> 'Prise/n'
+    line = re.sub(r"([A-Za-zÄÖÜäöüß])(?:\((?:n|e|en|er|s)\)|/(?:n|e|en|er))(?![A-Za-zÄÖÜäöüß])", _plural, line or "")   # 'Prise(n)', 'Möhre/n'
+    line = re.sub(r"^(\s*[\d.,/½¼¾⅓⅔ -]+)knoblauchzehen?\b", r"\1Zehen Knoblauch", line, flags=re.I)
     if (line or "").strip().endswith(":"):       # Zwischenueberschrift 'Für den Teig:'
         return None, None
     m = re.match(r"^\s*(?:saft|abrieb|schale)\s+(?:von\s+)?(\d+|einer?|der)\s+(?:bio-?)?(zitrone|limette|orange)", line, re.I)
@@ -143,6 +171,11 @@ def parse_ingredient(line: str):
         qty = re.sub(r"\s+", " ", qty).strip()
         one = re.match(r"^(ca\.\s*)?(1|½|¼|¾|⅓|⅔)\b(?!\s*[-–/])", qty) is not None
         qty = qty.replace("/n", "" if one else "n").replace("/e", "" if one else "e")
+    if qty and re.fullmatch(r"\d+", qty):
+        if int(qty) >= 50:                     # '750 Sojagranulat': niemand braucht 750 Stueck
+            qty += " g"
+    elif qty and re.match(r"1\s+[a-zäöü]+en$", qty, re.I):
+        qty = {"1 zehen": "1 Zehe"}.get(qty.lower(), qty)
     canned = canned_tomatoes(f"{qty or ''} {line}")
     if canned:
         return canned, qty
@@ -296,6 +329,11 @@ class Store:
         if "recipe" not in {r[1] for r in self.db.execute("PRAGMA table_info(purchases)").fetchall()}:
             self.db.execute("ALTER TABLE purchases ADD COLUMN recipe INTEGER DEFAULT 0")      # nur fuer ein Rezept gekauft
             self.db.execute(f"UPDATE purchases SET recipe=1 WHERE id IN (SELECT e.purchase_id FROM entries e WHERE {ONLY_RECIPE})")
+        if "packs" not in {r[1] for r in self.db.execute("PRAGMA table_info(purchases)").fetchall()}:
+            self.db.execute("ALTER TABLE purchases ADD COLUMN packs INTEGER")                # fuer die uebliche Menge
+            if "packs" in {r[1] for r in self.db.execute("PRAGMA table_info(entries)").fetchall()}:
+                self.db.execute("UPDATE purchases SET packs=(SELECT e.packs FROM entries e WHERE e.purchase_id=purchases.id)")
+        self.db.execute("DELETE FROM entry_parts WHERE entry_id NOT IN (SELECT id FROM entries)")
         # 'Gibt's hier nicht': bei welchem Markt etwas fehlte und wohin es wanderte
         self.db.execute("""CREATE TABLE IF NOT EXISTS misses(
             item_id INTEGER NOT NULL, from_store TEXT, to_store TEXT, entry_id INTEGER, ts REAL)""")
@@ -347,6 +385,35 @@ class Store:
             for it in self.q("SELECT id, name FROM items WHERE category='sonstiges'"):
                 self.x("UPDATE items SET category=? WHERE id=?", (guess_category(it["name"]), it["id"]))
             self.set_setting("recat_v2", 1)
+        if not self.one("SELECT 1 FROM settings WHERE key='clean_v3'"):
+            self._clean_v3()
+            self.set_setting("clean_v3", 1)
+
+    def _clean_v3(self):
+        """Fehler frueherer Versionen geradeziehen: 'Möhre/n', 'Stück/e Ingwer', Hinweise im Namen, falsche Kategorien."""
+        for it in self.q("SELECT * FROM items"):
+            note = None
+            if re.search(r"[a-zäöüß](/|\()(n|e|en|er)\b", it["name"], re.I):
+                name = parse_ingredient("1 " + it["name"])[0]
+            else:
+                name, note = split_note(it["name"])
+                name = name.strip(" ,")
+            if name and name != it["name"]:
+                other = self.find_item(name)
+                if other and other["id"] != it["id"]:
+                    self.merge_items(it["id"], other["id"])
+                else:
+                    self.update_item(it["id"], {"name": name})
+                iid = other["id"] if other else it["id"]
+                if note:
+                    self.x("UPDATE entries SET note=? WHERE item_id=? AND note IS NULL", (note, iid))
+                    self.delete_alias(it["name"])
+        for it in self.q("SELECT id, name, category FROM items"):
+            n, new = it["name"].lower(), guess_category(it["name"])
+            wrong = it["category"] == "sonstiges" or (new == "getraenke" and it["category"] in ("milch", "obst") and "zitron" not in n) \
+                or (new == "konserven" and "dosentomate" in n)
+            if wrong and new != "sonstiges":
+                self.x("UPDATE items SET category=? WHERE id=?", (new, it["id"]))
 
     # ------------------------------------------------------------ Maerkte
     @property
@@ -416,6 +483,13 @@ class Store:
     def setting(self, key, default=None):
         r = self.one("SELECT value FROM settings WHERE key=?", (key,))
         return json.loads(r["value"]) if r else default
+
+    def new_id(self, table):
+        """Fortlaufende Nummer, die nie wiederverwendet wird. Sonst erbt ein neuer Eintrag Reste eines geloeschten
+        (Gericht gilt als eingekauft; im Funkloch Abgehaktes trifft den falschen Artikel)."""
+        n = max(self.one(f"SELECT COALESCE(MAX(id),0) n FROM {table}")["n"], self.setting(f"last_id_{table}", 0)) + 1
+        self.set_setting(f"last_id_{table}", n)
+        return n
 
     def set_setting(self, key, value):
         self.x("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", (key, json.dumps(value)))
@@ -491,6 +565,14 @@ class Store:
                 continue
             for other in by_form.get(_base_form(words[-1]), []):
                 add(other, it)
+            # 'Zwiebel gelb' ~ 'Zwiebel', 'Bunte Paprika' ~ 'Paprika'
+        for it in items:
+            words = it["name"].split()
+            if len(words) == 2:
+                for word, rest in (words, words[::-1]):
+                    if re.fullmatch(r"(gelb|braun|bunt|weiß|frisch)(e|er|es|en)?", rest, re.I):
+                        for other in by_form.get(_base_form(word), []):
+                            add(other, it)
         longer = [it for it in items if len(it["name"]) >= 7]
         for i, x in enumerate(longer):        # Tippfehler: 'Mozarella' ~ 'Mozzarella'
             for y in longer[i + 1:]:
@@ -607,7 +689,8 @@ class Store:
         return f["pack_amount_ui"], f["pack_unit_ui"]
 
     def delete_item(self, item_id):
-        for t in ("entries", "purchases", "snoozes", "tags", "barcodes", "aliases"):
+        self.x("DELETE FROM entry_parts WHERE entry_id IN (SELECT id FROM entries WHERE item_id=?)", (item_id,))
+        for t in ("entries", "purchases", "snoozes", "tags", "barcodes", "aliases", "misses"):
             self.x(f"DELETE FROM {t} WHERE item_id=?", (item_id,))
         self.x("DELETE FROM items WHERE id=?", (item_id,))
 
@@ -629,8 +712,21 @@ class Store:
         res = []
         for it in self.q("SELECT name FROM items WHERE name LIKE '%,%'"):   # 'Rote Bete, geschält' nicht zerteilen
             text = re.sub(re.escape(it["name"]), it["name"].replace(",", "\x01"), text, flags=re.I)
-        for name, qty in parse_text(text):
-            name = name.replace("\x01", ",")
+        exact = lambda n: bool(self.one("SELECT 1 FROM items WHERE name=? COLLATE NOCASE", (n,)))
+        todo = []
+        for name, qty, note in parse_text(text, exact):
+            name, note = name.replace("\x01", ","), note and note.replace("\x01", ",")
+            if not self.find_item(name):
+                both = re.split(r"\s+(?:und|&)\s+", name)      # 'Milch und Butter' (Sprache): beides bekannt -> zwei Artikel
+                pairs = [parse_text(x)[0] for x in both if x.strip()]
+                if len(pairs) > 1 and all(self.find_item(n) for n, _, _ in pairs):
+                    todo += [(n, qty if i == 0 and qty else q, note) for i, (n, q, _) in enumerate(pairs)]
+                    continue
+                m = re.match(r"^(\S.*?)\s+(für\s.+)$", name)   # 'Wiener für Bene'
+                if m and not note and self.find_item(m.group(1)):
+                    name, note = m.group(1), m.group(2)
+            todo.append((name, qty, note))
+        for name, qty, note in todo:
             st = store
             m = re.search(r"\s*@(\S+)\s*$", name)
             if m:
@@ -644,6 +740,10 @@ class Store:
                 created.append({"entry_id": eid, "name": name.strip(), "qty": qty})
             if st and not new:
                 self.x("UPDATE entries SET store=? WHERE id=?", (st, eid))
+            if note:
+                old = self.one("SELECT note FROM entries WHERE id=?", (eid,))["note"]
+                if note.lower() not in (old or "").lower():
+                    self.x("UPDATE entries SET note=? WHERE id=?", (f"{old}, {note}" if old else note, eid))
             res.append((eid, new))
         return res
 
@@ -675,18 +775,26 @@ class Store:
                 self.x("UPDATE entries SET qty=? WHERE id=?", (qty, ex["id"]))
             return ex["id"], False
         store = store or it["default_store"]
-        eid = self.x("INSERT INTO entries(list_id,item_id,qty,store,added_by,added_at,source) VALUES(?,?,?,?,?,?,?)",
-                     (list_id, it["id"], None if fixed else qty, store, user, time.time(), source))
+        eid = self.x("INSERT INTO entries(id,list_id,item_id,qty,store,added_by,added_at,source) VALUES(?,?,?,?,?,?,?,?)",
+                     (self.new_id("entries"), list_id, it["id"], None if fixed else qty, store, user, time.time(), source))
         if part:
             self.x("INSERT INTO entry_parts(entry_id,src,label,qty) VALUES(?,?,?,?)", (eid, part[0], part[1], qty))
         if part:
             self._recalc(eid)
-        elif fixed:
-            if True:
-                self._set_packs(eid, it, qtymod.packs_for(
+        elif fixed or not qty:
+            usual = self.usual_packs(it["id"]) if not qty else 1
+            if fixed:
+                self._set_packs(eid, it, usual if not qty else qtymod.packs_for(
                     qtymod.need_amount(qty, it["pack_amount"], it["pack_unit"], False), it["pack_amount"]))
         self.x("DELETE FROM snoozes WHERE item_id=?", (it["id"],))
         return eid, True
+
+    def usual_packs(self, item_id):
+        """So viele Packungen kauft ihr meistens (mind. 2 der letzten 3 selbst eingetragenen Kaeufe gleich), sonst 1."""
+        last = [r["packs"] for r in self.q("""SELECT packs FROM purchases WHERE item_id=? AND packs IS NOT NULL
+                                              AND COALESCE(recipe,0)=0 ORDER BY ts DESC LIMIT 3""", (item_id,))]
+        best = max(set(last), key=last.count) if last else 1
+        return best if last.count(best) >= 2 else 1
 
     def _set_packs(self, entry_id, it, packs):
         self.x("UPDATE entries SET packs=?, qty=? WHERE id=?",
@@ -788,7 +896,10 @@ class Store:
         if "store" in data and data.get("remember_store"):
             self.x("UPDATE items SET default_store=? WHERE id=?", (data["store"] or None, e["item_id"]))
         if "list_id" in data:
-            self.x("UPDATE entries SET list_id=? WHERE id=?", (int(data["list_id"]), entry_id))
+            if not e["done"] and self._open_twin(e, int(data["list_id"])):
+                self.delete_entry(entry_id)
+            else:
+                self.x("UPDATE entries SET list_id=? WHERE id=?", (int(data["list_id"]), entry_id))
 
     def miss(self, entry_id, from_store, to_store):
         """Im Markt nicht bekommen -> Eintrag zum anderen Markt. True, wenn das schon oefter so war (dann nachfragen)."""
@@ -833,6 +944,8 @@ class Store:
         e = snap.get("entry") or {}
         if not e.get("id") or self.one("SELECT 1 FROM entries WHERE id=?", (e["id"],)):
             return
+        if not self.one("SELECT 1 FROM items WHERE id=?", (e.get("item_id"),)) or (not e.get("done") and self._open_twin(e)):
+            return
         cols = [c for c in e if c in {r[1] for r in self.db.execute("PRAGMA table_info(entries)").fetchall()}]
         self.x(f"INSERT INTO entries({','.join(cols)}) VALUES({','.join('?' * len(cols))})", [e[c] for c in cols])
         for p in snap.get("parts") or []:
@@ -862,11 +975,15 @@ class Store:
             else:
                 sid = self.x("INSERT INTO sessions(store,user,started,last,learn) VALUES(?,?,?,?,?)",
                              (store, user, now, now, 1 if in_zone else 0))
-            pos = self.one("SELECT COUNT(*) c FROM purchases WHERE session_id=?", (sid,))["c"]
-            pid = self.x("INSERT INTO purchases(item_id,store,ts,session_id,position,user,recipe) VALUES(?,?,?,?,?,?,?)",
-                         (e["item_id"], store, now, sid, pos, user,
+            pos = self.one("SELECT COALESCE(MAX(position)+1,0) c FROM purchases WHERE session_id=?", (sid,))["c"]
+            pid = self.x("INSERT INTO purchases(item_id,store,ts,session_id,position,user,packs,recipe) VALUES(?,?,?,?,?,?,?,?)",
+                         (e["item_id"], store, now, sid, pos, user, e["packs"],
                           1 if self.one(f"SELECT 1 FROM entries e WHERE e.id=? AND {ONLY_RECIPE}", (entry_id,)) else 0))
         self.x("UPDATE entries SET done=1, done_by=?, done_at=?, purchase_id=? WHERE id=?", (user, now, pid, entry_id))
+
+    def _open_twin(self, e, list_id=None):
+        return self.one("SELECT id FROM entries WHERE list_id=? AND item_id=? AND done=0 AND id<>?",
+                        (list_id or e["list_id"], e["item_id"], e["id"]))
 
     def uncheck(self, entry_id):
         e = self.one("SELECT * FROM entries WHERE id=?", (entry_id,))
@@ -874,6 +991,9 @@ class Store:
             return
         if e["purchase_id"]:
             self.x("DELETE FROM purchases WHERE id=?", (e["purchase_id"],))
+        if self._open_twin(e):                 # steht inzwischen wieder offen drauf: nicht doppelt
+            self.delete_entry(entry_id)
+            return
         self.x("UPDATE entries SET done=0, done_by=NULL, done_at=NULL, purchase_id=NULL WHERE id=?", (entry_id,))
 
     def clear_done(self, list_id=None, older_than=None, keep=50):
@@ -915,6 +1035,7 @@ class Store:
     def delete_list(self, list_id):
         if list_id == self.shop_list_id():
             return
+        self.x("DELETE FROM entry_parts WHERE entry_id IN (SELECT id FROM entries WHERE list_id=?)", (list_id,))
         self.x("DELETE FROM entries WHERE list_id=?", (list_id,))
         self.x("DELETE FROM tags WHERE list_id=?", (list_id,))
         self.x("DELETE FROM lists WHERE id=?", (list_id,))
@@ -922,7 +1043,7 @@ class Store:
     # ------------------------------------------------------------ learning: rhythm
     def rhythm(self, item_id, manual=None):
         """-> (interval_days | None, last_ts | None, n_purchases)"""
-        rows = self.q("SELECT ts FROM purchases WHERE item_id=? ORDER BY ts", (item_id,))
+        rows = self.q("SELECT ts, COALESCE(recipe,0) recipe FROM purchases WHERE item_id=? ORDER BY ts", (item_id,))
         days, last_day = [], None
         for r in rows:                         # pro Tag nur ein Kauf
             d = datetime.fromtimestamp(r["ts"]).date()
@@ -935,6 +1056,9 @@ class Store:
             return max(1.0, statistics.median(gaps)), last, len(days)
         if manual:
             return float(manual), last, len(days)
+        if len(days) == 2 and not all(r["recipe"] for r in rows):     # zwei Kaeufe: Abstand mit dem ueblichen mitteln
+            cat = self.one("SELECT category FROM items WHERE id=?", (item_id,))["category"]
+            return (max(1.0, (days[1] - days[0]) / DAY) + TYPICAL_DAYS.get(cat, 21)) / 2, last, 2
         return None, last, len(days)
 
     def suggestions(self, horizon_days=0.0, limit=12):
@@ -942,12 +1066,13 @@ class Store:
         open_ids = {r["item_id"] for r in self.q(
             "SELECT e.item_id FROM entries e JOIN lists l ON l.id=e.list_id WHERE e.done=0 AND l.kind='shop'")}
         snoozed = {r["item_id"] for r in self.q("SELECT item_id FROM snoozes WHERE until>?", (now,))}
+        recipe_only = {r["item_id"] for r in self.q("SELECT item_id FROM purchases GROUP BY 1 HAVING MIN(COALESCE(recipe,0))=1")}
         out = []
         for it in self.q("SELECT * FROM items"):
             if it["id"] in open_ids or it["id"] in snoozed:
                 continue
             interval, last, n = self.rhythm(it["id"], it["interval_days"])
-            if not interval or not last:
+            if not interval or not last or it["id"] in recipe_only:
                 continue
             since = (now - last) / DAY
             ratio_now = since / interval
@@ -957,14 +1082,16 @@ class Store:
                     "item_id": it["id"], "name": it["name"], "category": it["category"],
                     "since_days": round(since), "interval_days": round(interval, 1),
                     "ratio": round(ratio_now, 2), "due_now": ratio_now >= SUGGEST_NOW,
-                    "learned": n >= MIN_PURCHASES,
+                    "learned": n >= MIN_PURCHASES, "n": n, "store": it["default_store"],
                 })
         out.sort(key=lambda s: -s["ratio"])
         return out[:limit]
 
     def snooze(self, item_id):
         it = self.one("SELECT * FROM items WHERE id=?", (item_id,))
-        interval, _, _ = self.rhythm(item_id, it["interval_days"] if it else None)
+        if not it:
+            return
+        interval, _, _ = self.rhythm(item_id, it["interval_days"])
         days = max(2.0, 0.35 * (interval or 7))
         self.x("INSERT OR REPLACE INTO snoozes(item_id,until) VALUES(?,?)", (item_id, time.time() + days * DAY))
 
@@ -1003,12 +1130,19 @@ class Store:
         return out[:limit]
 
     # ------------------------------------------------------------ learning: walking order
+    def _real_trip(self, session_id):
+        """Einkauf auch ohne GPS erkennen: viele Artikel, ueber Minuten verteilt abgehakt. Wer zu Hause nachtraegt,
+        tippt alles in Sekunden durch – daraus laesst sich kein Laufweg lernen."""
+        ts = [r["ts"] for r in self.q("SELECT ts FROM purchases WHERE session_id=? ORDER BY ts", (session_id,))]
+        gaps = [b - a for a, b in zip(ts, ts[1:])]
+        return len(ts) >= 8 and ts[-1] - ts[0] >= 360 and sum(g >= 8 for g in gaps) >= 0.6 * len(gaps)
+
     def order_model(self, store):
         """Lernt aus den letzten Einkaeufen die Reihenfolge im Markt.
         Liefert (item_score, cat_score) mit Werten 0..1 (0 = zuerst)."""
-        sessions = self.q("""SELECT s.id FROM sessions s WHERE s.store=? AND s.learn=1
+        sessions = [s for s in self.q("""SELECT s.id, s.learn FROM sessions s WHERE s.store=?
                              AND (SELECT COUNT(*) FROM purchases p WHERE p.session_id=s.id)>=3
-                             ORDER BY s.last DESC LIMIT 15""", (store,))
+                             ORDER BY s.last DESC LIMIT 40""", (store,)) if s["learn"] or self._real_trip(s["id"])][:15]
         item_acc, cat_acc = {}, {}
         for age, s in enumerate(sessions):
             w = 0.85 ** age
@@ -1113,8 +1247,8 @@ class Store:
                    (ing_json, time.time(), url, image, servings, dish["id"]))
             return self.one("SELECT * FROM dishes WHERE id=?", (dish["id"],)), ingredients
         self.ensure_items(ingredients)
-        did = self.x("INSERT INTO dishes(name,short,ingredients,used,last_used,url,image,servings) VALUES(?,?,?,1,?,?,?,?)",
-                     (title, short_name(title), ing_json, time.time(), url, image, servings))
+        did = self.x("INSERT INTO dishes(id,name,short,ingredients,used,last_used,url,image,servings) VALUES(?,?,?,?,1,?,?,?,?)",
+                     (self.new_id("dishes"), title, short_name(title), ing_json, time.time(), url, image, servings))
         return self.one("SELECT * FROM dishes WHERE id=?", (did,)), ingredients
 
     def _remember_skip(self, dish_id, ingredients, lines):
@@ -1168,7 +1302,7 @@ class Store:
             mid = old["id"]
         else:
             pos = self.one("SELECT COALESCE(MAX(pos),-1)+1 n FROM meals WHERE day=?", (day,))["n"]
-            mid = self.x("INSERT INTO meals(day,pos,dish_id,title) VALUES(?,?,?,?)", (day, pos, dish["id"], dish["name"]))
+            mid = self.x("INSERT INTO meals(id,day,pos,dish_id,title) VALUES(?,?,?,?,?)", (self.new_id("meals"), day, pos, dish["id"], dish["name"]))
         result["id"] = mid
         if portions and dish["servings"]:
             portions = max(1, min(99, int(portions)))
@@ -1201,8 +1335,8 @@ class Store:
         if not title or self.one("SELECT 1 FROM dishes WHERE name=? COLLATE NOCASE", (title,)):
             return None
         lines = [fix_fraction(str(i).strip())[:300] for i in ingredients or [] if str(i).strip()][:200]
-        return self.x("INSERT INTO dishes(name,short,ingredients,used,url,servings,steps) VALUES(?,?,?,0,?,?,?)",
-                      (title, short_name(title), json.dumps(lines, ensure_ascii=False),
+        return self.x("INSERT INTO dishes(id,name,short,ingredients,used,url,servings,steps) VALUES(?,?,?,?,0,?,?,?)",
+                      (self.new_id("dishes"), title, short_name(title), json.dumps(lines, ensure_ascii=False),
                        url if re.match(r"https?://", url or "") else None, servings, (steps or "").strip()[:20000] or None))
 
     def dish_detail(self, name):
@@ -1247,6 +1381,7 @@ class Store:
         return {"synced": synced}
 
     def delete_dish(self, name):
+        self.x("UPDATE meals SET dish_id=NULL WHERE dish_id=(SELECT id FROM dishes WHERE name=? COLLATE NOCASE)", (name,))
         self.x("DELETE FROM dishes WHERE name=? COLLATE NOCASE", (name,))
 
     def dishes(self):
